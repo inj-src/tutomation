@@ -2,6 +2,8 @@ import { defineCommand } from "just-bash/browser"
 
 import type { Category, Entry, Evaluation } from "./messages"
 import { ask, captureRegion, download, goTo, portalTab, PORTAL } from "./portal"
+import { activity } from "./activity"
+import { cancelJobs, outlast } from "./jobs"
 import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
 import { solveScript, toBase64 } from "./solve"
@@ -178,6 +180,7 @@ export const releaseCommand = guarded("release", async () => {
   const tab = await portalTab()
   const result = await ask(tab.id, { type: "release" })
   if (!result.released) return fail(result.message)
+  cancelJobs()
   state.open = null
   return ok([result.message, "No script is running on this account now."])
 })
@@ -190,6 +193,7 @@ export const skipCommand = guarded("skip", async (args) => {
   const tab = await portalTab()
   const result = await ask(tab.id, { type: "release" })
   if (!result.released) return fail(result.message)
+  cancelJobs()
   state.skipped.set(open.evaluation.id, reason)
   state.open = null
   return ok([`Skipped script ${open.evaluation.id}: ${reason}`, "If the portal hands it back, move on to another question."])
@@ -200,7 +204,7 @@ const MIN_CONFIDENCE = 0.6
 
 const mimeOf = (path: string) => (path.endsWith(".png") ? "image/png" : "image/jpeg")
 
-export const solveCommand = guarded("solve", async (args, fs, signal) => {
+export const solveCommand = guarded("solve", async (args, fs) => {
   const noteAt = args.indexOf("--note")
   const note = noteAt >= 0 ? args.slice(noteAt + 1).join(" ").trim() : undefined
   const open = state.open
@@ -214,6 +218,20 @@ export const solveCommand = guarded("solve", async (args, fs, signal) => {
     return ok([`Already solved: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}. ${saved.result.summary}`, `Details: ${dir}/solution.json`])
   }
 
+  return outlast(
+    `solve:${open.evaluation.id}:${note ?? ""}`,
+    (signal) => runSolve({ open: { ...open, dir }, note, fs, signal }),
+    () =>
+      ok([
+        `Still solving script ${open.evaluation.id} (${activity.current() ?? "starting"}). Solving takes 1–3 minutes.`,
+        "Run `solve` again to keep waiting; it continues where it is. Do not open another script meanwhile.",
+      ]),
+  )
+})
+
+async function runSolve({ open, note, fs, signal }: { open: Required<OpenScript>; note: string | undefined; fs: Fs; signal: AbortSignal }): Promise<Result> {
+  const { dir } = open
+  const max = open.evaluation.marksPerQuestion
   const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
   const output = await solveScript({
     scriptId: open.evaluation.id,
@@ -245,7 +263,7 @@ export const solveCommand = guarded("solve", async (args, fs, signal) => {
       ? [`STOP: ${problems.join("; ")}. Tell the teacher in one or two sentences and wait; if the script is unusable, \`skip\` it.`]
       : ["Next: `submit` (the teacher approves it in the portal tab)."]),
   ])
-})
+}
 
 const dataUrl = (bytes: Uint8Array, mimeType: string) => `data:${mimeType};base64,${toBase64(bytes)}`
 
@@ -254,9 +272,22 @@ const dataUrl = (bytes: Uint8Array, mimeType: string) => `data:${mimeType};base6
  * never sends marks to the portal. Real submission is added deliberately
  * later, once the teacher has checked the dialog.
  */
-export const submitCommand = guarded("submit", async (_args, fs, signal) => {
+export const submitCommand = guarded("submit", async (_args, fs) => {
   const open = state.open
   if (!open?.dir || !(await fs.exists(`${open.dir}/solution.json`))) return fail("Nothing to submit: run `solve` on the open script first.")
+  const dir = open.dir
+  return outlast(
+    `submit:${open.evaluation.id}`,
+    (signal) => runSubmit({ open: { ...open, dir }, fs, signal }),
+    () =>
+      ok([
+        `Waiting for the teacher to review script ${open.evaluation.id} in the portal tab.`,
+        "Run `submit` again to keep waiting; the review stays open. Do not open another script meanwhile.",
+      ]),
+  )
+})
+
+async function runSubmit({ open, fs, signal }: { open: Required<OpenScript>; fs: Fs; signal: AbortSignal }): Promise<Result> {
   const { dir, evaluation } = open
   const solution = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as {
     result: { marks: number; confidence: number; flags: string[]; summary: string }
@@ -313,7 +344,7 @@ export const submitCommand = guarded("submit", async (_args, fs, signal) => {
   state.skipped.set(evaluation.id, decision.comment || "skipped by the teacher")
   state.open = null
   return ok([`The teacher skipped script ${evaluation.id}.${said}`, released.released ? "It was released; move on." : released.message])
-})
+}
 
 export const logCommand = guarded("log", async (args) => {
   const entries = await readLog(Number(args[0]) || 20)

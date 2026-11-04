@@ -2,6 +2,7 @@ import { Bash, defineCommand } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
 import { logCommand, navigateCommand, releaseCommand, scrapeCommand, skipCommand, solveCommand, submitCommand } from "./commands"
+import { setCommandDeadline } from "./jobs"
 
 const ROOT = "/tutomation"
 const PORTAL = "https://teacher.udvash-unmesh.com/"
@@ -54,6 +55,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 - If a script was skipped and the portal hands it back, move to another question.
 - You only see image paths, never images. Do not try to read the images.
 - Never try to send marks to the portal any other way than \`submit\`.
+- \`solve\` and \`submit\` may answer "Still solving…" or "Waiting for the
+  teacher…" before they finish. Run the same command again to keep waiting: it
+  picks up where it is and never starts over.
 - When anything is unexpected, stop, explain in one or two sentences, and wait.
 `
 
@@ -94,12 +98,19 @@ export function createWorkspace(): FxWorkspace {
     customCommands: [statusCommand, navigateCommand, scrapeCommand, solveCommand, submitCommand, releaseCommand, skipCommand, logCommand],
   })
   // For end-to-end tests: run a workspace command without the model, from the side panel's console.
-  ;(globalThis as { tutomation?: unknown }).tutomation = { exec: (command: string) => bash.exec(command, { rawScript: true }), fs: bash.fs }
+  ;(globalThis as { tutomation?: unknown }).tutomation = {
+    exec: (command: string, timeoutMs?: number) => {
+      setCommandDeadline(timeoutMs)
+      return bash.exec(command, { rawScript: true })
+    },
+    fs: bash.fs,
+  }
   return {
     info: { version: 1, root: ROOT, cwd: ROOT, home: ROOT, gitAvailable: false, ephemeral: true },
     // Commands only reach this in-memory workspace and the extension's own site actions.
     permission: "allow-sandboxed",
-    async exec({ command, signal }) {
+    async exec({ command, signal, timeoutMs }) {
+      setCommandDeadline(timeoutMs)
       const result = await bash.exec(command, { signal, rawScript: true })
       return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
     },

@@ -5,6 +5,7 @@ const listeners = new Set<Listener>()
 let current: string | null = null
 
 export const activity = {
+  current: () => current,
   set(line: string | null) {
     current = line
     for (const listener of listeners) listener(line)

@@ -1,7 +1,8 @@
 import { Bash, defineCommand } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
-import { logCommand, navigateCommand, releaseCommand, scrapeCommand, skipCommand, solveCommand, submitCommand } from "./commands"
+import { logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, submitCommand } from "./commands"
+import { driverBusy } from "./driver-inbox"
 import { setCommandDeadline } from "./jobs"
 
 const ROOT = "/tutomation"
@@ -55,9 +56,10 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 - If a script was skipped and the portal hands it back, move to another question.
 - You only see image paths, never images. Do not try to read the images.
 - Never try to send marks to the portal any other way than \`submit\`.
-- \`solve\` and \`submit\` may answer "Still solving…" or "Waiting for the
-  teacher…" before they finish. Run the same command again to keep waiting: it
-  picks up where it is and never starts over.
+- \`solve\` and \`submit\` answer within 30 seconds. When grading or the
+  teacher's review takes longer, they say the result will arrive as a
+  \`[tutomation]\` message: end your turn then. That message comes from this
+  extension (not the teacher) with the outcome; continue the loop from it.
 - When anything is unexpected, stop, explain in one or two sentences, and wait.
 `
 
@@ -95,7 +97,17 @@ export function createWorkspace(): FxWorkspace {
     cwd: ROOT,
     env: { HOME: ROOT },
     files: { [`${ROOT}/AGENTS.md`]: AGENTS_MD },
-    customCommands: [statusCommand, navigateCommand, scrapeCommand, solveCommand, submitCommand, releaseCommand, skipCommand, logCommand],
+    customCommands: [
+      statusCommand,
+      navigateCommand,
+      scrapeCommand,
+      solveCommand,
+      submitCommand,
+      releaseCommand,
+      skipCommand,
+      logCommand,
+      ...(localStorage.getItem("tutomation-selftest") ? [selftestCommand] : []),
+    ],
   })
   // For end-to-end tests: run a workspace command without the model, from the side panel's console.
   ;(globalThis as { tutomation?: unknown }).tutomation = {
@@ -116,8 +128,13 @@ export function createWorkspace(): FxWorkspace {
     permission: "allow-sandboxed",
     async exec({ command, signal, timeoutMs }) {
       setCommandDeadline(timeoutMs)
-      const result = await bash.exec(command, { signal, rawScript: true })
-      return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
+      const idle = driverBusy()
+      try {
+        const result = await bash.exec(command, { signal, rawScript: true })
+        return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
+      } finally {
+        idle()
+      }
     },
     async readFile({ path }) {
       return (await bash.fs.exists(path)) ? bash.fs.readFile(path) : null

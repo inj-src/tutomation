@@ -4,6 +4,7 @@ import { createOpenAIOAuthTransport, type OpenAIOAuthSession } from "@openai-oau
 type JSONValue = null | string | number | boolean | JSONValue[] | { [key: string]: JSONValue }
 
 import { activity } from "./activity"
+import { driverBusy } from "./driver-inbox"
 import { freshCredentials } from "./chatgpt-auth"
 
 /**
@@ -59,6 +60,7 @@ async function languageModel(request: Request) {
   const modelId = DRIVER_MODEL.id
   const body = (await request.json()) as Body
   const started = Date.now()
+  const idle = driverBusy()
   let answering = false
   const tick = setInterval(() => {
     if (!answering) activity.set(`driver: waiting for the model ${Math.round((Date.now() - started) / 1000)}s`)
@@ -66,6 +68,7 @@ async function languageModel(request: Request) {
   const done = () => {
     clearInterval(tick)
     activity.set(null)
+    idle()
   }
   let result: Awaited<ReturnType<ReturnType<typeof provider>["doStream"]>>
   try {

@@ -52,4 +52,48 @@ describe("outlast", () => {
     cancelJobs()
     expect(signal.aborted).toBe(true)
   })
+
+  it("hands a result that arrives after 'still running' to onLate, once", async () => {
+    vi.useFakeTimers()
+    setCommandDeadline(30_000)
+    let finish!: (value: string) => void
+    const onLate = vi.fn()
+    const answer = outlast("solve:late", () => new Promise<string>((resolve) => (finish = resolve)), () => "still", onLate)
+    await vi.advanceTimersByTimeAsync(27_000)
+    expect(await answer).toBe("still")
+    finish("graded")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onLate).toHaveBeenCalledTimes(1)
+    expect(onLate).toHaveBeenCalledWith({ result: "graded" })
+  })
+
+  it("does not call onLate when the driver re-attached and got the result itself", async () => {
+    vi.useFakeTimers()
+    setCommandDeadline(30_000)
+    let finish!: (value: string) => void
+    const onLate = vi.fn()
+    const start = () => new Promise<string>((resolve) => (finish = resolve))
+    const first = outlast("solve:poll", start, () => "still", onLate)
+    await vi.advanceTimersByTimeAsync(27_000)
+    expect(await first).toBe("still")
+    setCommandDeadline(30_000)
+    const second = outlast("solve:poll", start, () => "still", onLate)
+    finish("graded")
+    expect(await second).toBe("graded")
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onLate).not.toHaveBeenCalled()
+  })
+
+  it("does not call onLate for a job cancelled by cancelJobs", async () => {
+    vi.useFakeTimers()
+    setCommandDeadline(5_000)
+    const onLate = vi.fn()
+    const answer = outlast("submit:cancel", (signal) => new Promise<string>((_, reject) => signal.addEventListener("abort", () => reject(new Error("cancelled")))), () => "waiting", onLate)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await answer).toBe("waiting")
+    cancelJobs()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onLate).not.toHaveBeenCalled()
+  })
 })
+

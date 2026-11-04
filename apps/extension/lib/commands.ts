@@ -3,6 +3,7 @@ import { defineCommand } from "just-bash/browser"
 import type { Category, Entry, Evaluation } from "./messages"
 import { ask, captureRegion, download, goTo, portalTab, PORTAL } from "./portal"
 import { activity } from "./activity"
+import { tellDriver } from "./driver-inbox"
 import { cancelJobs, outlast } from "./jobs"
 import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
@@ -223,11 +224,19 @@ export const solveCommand = guarded("solve", async (args, fs) => {
     (signal) => runSolve({ open: { ...open, dir }, note, fs, signal }),
     () =>
       ok([
-        `Still solving script ${open.evaluation.id} (${activity.current() ?? "starting"}). Solving takes 1–3 minutes.`,
-        "Run `solve` again to keep waiting; it continues where it is. Do not open another script meanwhile.",
+        `Grading script ${open.evaluation.id} is still running (${activity.current() ?? "starting"}).`,
+        "End your turn now. The result will arrive as a [tutomation] message; continue from it. Do not open another script meanwhile.",
       ]),
+    (outcome) => tellDriver(lateText(`Grading script ${open.evaluation.id}`, outcome)),
   )
 })
+
+/** One message for the driver from a job that finished after its command answered. */
+function lateText(what: string, outcome: { result: Result } | { error: unknown }) {
+  if ("error" in outcome) return `${what} failed: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}`
+  const { stdout, stderr, exitCode } = outcome.result
+  return exitCode === 0 ? stdout : `${what} failed: ${stderr || stdout}`
+}
 
 async function runSolve({ open, note, fs, signal }: { open: Required<OpenScript>; note: string | undefined; fs: Fs; signal: AbortSignal }): Promise<Result> {
   const { dir } = open
@@ -281,9 +290,10 @@ export const submitCommand = guarded("submit", async (_args, fs) => {
     (signal) => runSubmit({ open: { ...open, dir }, fs, signal }),
     () =>
       ok([
-        `Waiting for the teacher to review script ${open.evaluation.id} in the portal tab.`,
-        "Run `submit` again to keep waiting; the review stays open. Do not open another script meanwhile.",
+        `The review of script ${open.evaluation.id} is open in the portal tab, waiting for the teacher.`,
+        "End your turn now. The teacher's decision will arrive as a [tutomation] message; continue from it. Do not open another script meanwhile.",
       ]),
+    (outcome) => tellDriver(lateText(`The review of script ${open.evaluation.id}`, outcome)),
   )
 })
 
@@ -351,3 +361,17 @@ export const logCommand = guarded("log", async (args) => {
   if (!entries.length) return ok(["No decisions logged yet."])
   return ok(entries.map((e) => JSON.stringify(e)))
 })
+
+/**
+ * Test-only (registered when localStorage "tutomation-selftest" is set): a fake
+ * 40-second grading job through the same path as `solve`, to check that a late
+ * result reaches the driver as a message and the driver carries on.
+ */
+export const selftestCommand = guarded("selftest-late", async () =>
+  outlast(
+    "selftest",
+    () => new Promise<Result>((resolve) => setTimeout(() => resolve(ok(["Grading script TEST finished: 2/2.5, confidence 0.9. Next: reply with the single word DONE."])), 40_000)),
+    () => ok(["Grading script TEST is still running.", "End your turn now. The result will arrive as a [tutomation] message; continue from it."]),
+    (outcome) => tellDriver(lateText("Grading script TEST", outcome)),
+  ),
+)

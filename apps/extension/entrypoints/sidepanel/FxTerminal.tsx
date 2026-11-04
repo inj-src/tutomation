@@ -6,6 +6,7 @@ import { createFxTerminal, supportsJspi, xtermAdapter, type FxTerminal as FxRunt
 import { useEffect, useRef, useState } from "react"
 
 import { codexFetch } from "@/lib/codex-bridge"
+import { attachDriver } from "@/lib/driver-inbox"
 import { terminalStorage } from "@/lib/terminal-storage"
 import { createWorkspace } from "@/lib/workspace"
 
@@ -73,6 +74,9 @@ export function FxTerminal() {
       await runtime.interactive
       if (disposed) return
       resize()
+      // Results of long jobs reach the driver as messages typed into the terminal.
+      const live = runtime
+      attachDriver((data) => live.write(data))
       setStatus({ kind: "ready" })
       terminal.focus()
       const code = await runtime.exited
@@ -86,6 +90,7 @@ export function FxTerminal() {
 
     return () => {
       disposed = true
+      attachDriver(null)
       observer.disconnect()
       runtime?.abort()
       terminal.dispose()

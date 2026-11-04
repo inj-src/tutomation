@@ -2,7 +2,9 @@ import { defineCommand } from "just-bash/browser"
 
 import type { Category, Entry, Evaluation } from "./messages"
 import { ask, captureRegion, download, goTo, portalTab, PORTAL } from "./portal"
-import { solveScript } from "./solve"
+import { requestApproval } from "./approval"
+import { appendLog, readLog } from "./log"
+import { solveScript, toBase64 } from "./solve"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
@@ -243,4 +245,78 @@ export const solveCommand = guarded("solve", async (args, fs, signal) => {
       ? [`STOP: ${problems.join("; ")}. Tell the teacher in one or two sentences and wait; if the script is unusable, \`skip\` it.`]
       : ["Next: `submit` (the teacher approves it in the portal tab)."]),
   ])
+})
+
+const dataUrl = (bytes: Uint8Array, mimeType: string) => `data:${mimeType};base64,${toBase64(bytes)}`
+
+/**
+ * STUB: shows the teacher the review dialog and records the decision, but
+ * never sends marks to the portal. Real submission is added deliberately
+ * later, once the teacher has checked the dialog.
+ */
+export const submitCommand = guarded("submit", async (_args, fs, signal) => {
+  const open = state.open
+  if (!open?.dir || !(await fs.exists(`${open.dir}/solution.json`))) return fail("Nothing to submit: run `solve` on the open script first.")
+  const { dir, evaluation } = open
+  const solution = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as {
+    result: { marks: number; confidence: number; flags: string[]; summary: string }
+    annotated: string[]
+    seconds: number
+  }
+  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string }
+
+  const decision = await requestApproval(
+    {
+      scriptId: evaluation.id,
+      label: evaluation.key,
+      maxMarks: evaluation.marksPerQuestion,
+      marks: solution.result.marks,
+      confidence: solution.result.confidence,
+      flags: solution.result.flags,
+      summary: solution.result.summary,
+      reference: dataUrl(await fs.readFileBuffer(script.reference), mimeOf(script.reference)),
+      pages: await Promise.all(solution.annotated.map(async (path) => dataUrl(await fs.readFileBuffer(path), "image/jpeg"))),
+    },
+    signal,
+  )
+  await appendLog({
+    at: new Date().toISOString(),
+    scriptId: evaluation.id,
+    entry: evaluation.key,
+    maxMarks: evaluation.marksPerQuestion,
+    solverMarks: solution.result.marks,
+    marks: decision.marks,
+    decision: decision.action,
+    comment: decision.comment,
+    confidence: solution.result.confidence,
+    flags: solution.result.flags,
+    solveSeconds: solution.seconds,
+    stub: true,
+  })
+  const said = decision.comment ? ` Teacher's comment: "${decision.comment}".` : ""
+
+  if (decision.action === "approve") {
+    return ok([
+      `APPROVED by the teacher: ${decision.marks}/${evaluation.marksPerQuestion}.${said}`,
+      "Submitting is not enabled yet: nothing was sent to the portal and the script is still open.",
+      "STOP here and tell the teacher. Do not try to submit any other way.",
+    ])
+  }
+  if (decision.action === "resolve") {
+    return ok([
+      `The teacher wants this script graded again.${said}`,
+      decision.comment ? `Next: solve --note "${decision.comment.replaceAll('"', "'")}"` : "Next: `solve --note` with what was wrong; ask the teacher if unclear.",
+    ])
+  }
+  const tab = await portalTab()
+  const released = await ask(tab.id, { type: "release" })
+  state.skipped.set(evaluation.id, decision.comment || "skipped by the teacher")
+  state.open = null
+  return ok([`The teacher skipped script ${evaluation.id}.${said}`, released.released ? "It was released; move on." : released.message])
+})
+
+export const logCommand = guarded("log", async (args) => {
+  const entries = await readLog(Number(args[0]) || 20)
+  if (!entries.length) return ok(["No decisions logged yet."])
+  return ok(entries.map((e) => JSON.stringify(e)))
 })

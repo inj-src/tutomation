@@ -145,20 +145,27 @@ Carried over from v1, to be refined later:
 
 ## Approval and submit
 
-Submit is a same-origin `fetch` from the content script that mirrors the
-site's own form POST, using the page's `__RequestVerificationToken`. SAQ is
-supported first; online-written waits for a captured submit.
+`submit` sends the review to a shadcn dialog injected into the Udvash page
+(WXT `createShadowRootUi`; Radix portals into the shadow root) and blocks until
+the teacher decides:
 
-Before posting, a shadcn dialog injected into the Udvash page shows the
-question/sample answer and the annotated script side by side, with:
-
+- question/sample answer and the annotated script side by side;
 - editable marks, solver confidence and flags;
 - a comment box that is always logged with the decision;
-- **Approve & Submit**, **Re-solve** (sends the comment to the solver as a
-  hint), and **Skip**.
+- **Approve**, **Re-solve** (the comment goes to `solve --note`), and **Skip**
+  (releases the script and adds it to the skip list).
 
-A header button in the side panel reopens a pending dialog. The pending item
-lives in `chrome.storage.session`.
+The pending review lives in `chrome.storage.session`; closing the dialog keeps
+it, and the side panel's **Review pending** button reopens it.
+
+**`submit` is a stub (2026-11-04).** Approve records the decision and sends
+nothing to the portal; the driver is told to stop. The agent has no other path
+to the portal: just-bash has no network (`curl`/`wget` are not registered) and
+fx's own fetch only reaches the model bridge. The real submission will mirror
+the portal's form POST (`/Teacher/SaqEvaluation/ExamSaqEvaluationOrExit`, the
+annotated JPEG as `data:image/jpeg;base64,…` in `AnnotationImage`, see
+`site.md`) and is enabled deliberately, with the first real submission done by
+the teacher.
 
 ## Persistence
 

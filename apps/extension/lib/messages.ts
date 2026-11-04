@@ -49,6 +49,36 @@ export interface Evaluation {
 
 export type PageKind = "login" | "evaluation" | "other"
 
+/** What the teacher reviews before a script is submitted. Images are data URLs. */
+export interface Approval {
+  scriptId: string
+  label: string
+  maxMarks: number
+  /** The solver's marks; the teacher may change them. */
+  marks: number
+  confidence: number
+  flags: string[]
+  summary: string
+  reference: string
+  pages: string[]
+}
+
+export type DecisionAction = "approve" | "resolve" | "skip"
+
+export interface Decision {
+  action: DecisionAction
+  marks: number
+  /** Always logged; for "resolve" it is also the solver's hint. */
+  comment: string
+}
+
+/** From the Udvash tab to the side panel when the teacher decides. */
+export interface DecisionMessage {
+  type: "approval-decision"
+  scriptId: string
+  decision: Decision
+}
+
 export type Request =
   | { type: "page" }
   | { type: "categories" }
@@ -57,6 +87,8 @@ export type Request =
   | { type: "release" }
   | { type: "read-evaluation" }
   | { type: "hide-reference" }
+  | { type: "show-approval"; approval: Approval }
+  | { type: "close-approval" }
 
 export interface Replies {
   page: { kind: PageKind; url: string }
@@ -66,6 +98,8 @@ export interface Replies {
   release: { released: boolean; message: string }
   "read-evaluation": Evaluation
   "hide-reference": null
+  "show-approval": null
+  "close-approval": null
 }
 
 export type Reply<T extends Request["type"]> = { ok: true; value: Replies[T] } | { ok: false; error: string }

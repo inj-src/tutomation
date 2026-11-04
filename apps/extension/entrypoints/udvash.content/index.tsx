@@ -1,4 +1,25 @@
-import { entryKey, type Category, type Entry, type Evaluation, type Flow, type PageKind, type Rect, type Replies, type Reply, type Request, type Running } from "@/lib/messages"
+import "@/assets/approval.css"
+
+import { createRoot, type Root } from "react-dom/client"
+import type { ContentScriptContext } from "wxt/utils/content-script-context"
+import type { ShadowRootContentScriptUi } from "wxt/utils/content-script-ui/shadow-root"
+
+import { ApprovalDialog } from "@/components/ApprovalDialog"
+import {
+  entryKey,
+  type Approval,
+  type Category,
+  type DecisionMessage,
+  type Entry,
+  type Evaluation,
+  type Flow,
+  type PageKind,
+  type Rect,
+  type Replies,
+  type Reply,
+  type Request,
+  type Running,
+} from "@/lib/messages"
 
 /**
  * Runs in the teacher's Udvash tab, with their session. Reads pages and makes
@@ -6,9 +27,11 @@ import { entryKey, type Category, type Entry, type Evaluation, type Flow, type P
  */
 export default defineContentScript({
   matches: ["https://teacher.udvash-unmesh.com/*"],
-  main() {
+  // The approval dialog's styles go into its shadow root, not the portal page.
+  cssInjectionMode: "ui",
+  main(ctx) {
     browser.runtime.onMessage.addListener((message: Request, _sender, respond) => {
-      handle(message).then(
+      handle(message, ctx).then(
         (value) => respond({ ok: true, value } satisfies Reply<typeof message.type>),
         (error: unknown) => respond({ ok: false, error: error instanceof Error ? error.message : String(error) }),
       )
@@ -17,7 +40,7 @@ export default defineContentScript({
   },
 })
 
-async function handle(message: Request): Promise<Replies[Request["type"]]> {
+async function handle(message: Request, ctx: ContentScriptContext): Promise<Replies[Request["type"]]> {
   switch (message.type) {
     case "page":
       return { kind: pageKind(), url: location.href }
@@ -34,7 +57,49 @@ async function handle(message: Request): Promise<Replies[Request["type"]]> {
     case "hide-reference":
       hideReference()
       return null
+    case "show-approval":
+      await showApproval(ctx, message.approval)
+      return null
+    case "close-approval":
+      renderApproval(null, false)
+      return null
   }
+}
+
+// --- approval dialog -----------------------------------------------------------------------------
+
+let approvalUi: ShadowRootContentScriptUi<{ root: Root; container: HTMLElement }> | null = null
+
+async function showApproval(ctx: ContentScriptContext, approval: Approval) {
+  approvalUi ??= await createShadowRootUi(ctx, {
+    name: "tutomation-approval",
+    position: "inline",
+    anchor: "body",
+    onMount: (container) => ({ root: createRoot(container), container }),
+    onRemove: (mounted) => mounted?.root.unmount(),
+  })
+  if (!approvalUi.mounted) approvalUi.mount()
+  renderApproval(approval, true)
+}
+
+/** Shows `approval` (or nothing). Closing the dialog keeps it pending; the side panel can reopen it. */
+function renderApproval(approval: Approval | null, open: boolean) {
+  const mounted = approvalUi?.mounted
+  if (!mounted) return
+  if (!approval) return mounted.root.render(null)
+  mounted.root.render(
+    <ApprovalDialog
+      key={approval.scriptId}
+      approval={approval}
+      open={open}
+      container={mounted.container}
+      onOpenChange={(next) => renderApproval(approval, next)}
+      onDecide={(decision) => {
+        void browser.runtime.sendMessage({ type: "approval-decision", scriptId: approval.scriptId, decision } satisfies DecisionMessage)
+        renderApproval(null, false)
+      }}
+    />,
+  )
 }
 
 const isLoginPath = (path: string) => /\/Account\/Login/i.test(path)

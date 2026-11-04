@@ -12,22 +12,29 @@ Everything runs inside one WXT browser extension in the teacher's own Chrome
 session. There is no server, no Playwright, and no local vision model.
 
 ```text
-Side panel                          Udvash tab (content script)
-┌──────────────────────────┐        ┌─────────────────────────────┐
-│ fx terminal (fx-term.wasm)│  msgs  │ site actions (navigate,     │
-│  driver: gpt-6-luna       │◀──────▶│  scrape, release, skip,     │
-│  just-bash workspace with │        │  submit POST)               │
-│  custom commands          │        │ approval dialog (shadcn in  │
-│ solver: createFxAgent     │        │  createShadowRootUi)        │
-│  (fx-core.wasm), gpt-6.1-sol       └─────────────────────────────┘
-└────────────┬─────────────┘
-             │ fetch bridge (AI Gateway protocol → AI SDK doStream)
+Side panel                           Udvash tab (content script)
+┌───────────────────────────┐        ┌─────────────────────────────┐
+│ fx terminal (fx-term.wasm) │  msgs  │ site actions (navigate,     │
+│  driver: gpt-6-luna        │◀──────▶│  scrape, release, skip,     │
+│  just-bash workspace with  │        │  submit POST)               │
+│  custom commands           │        │ approval dialog (shadcn in  │
+│ solver: createFxAgent      │        │  createShadowRootUi)        │
+│  (fx-core.wasm), gpt-6.1-sol        └─────────────────────────────┘
+│ codex bridge (lib/codex-bridge.ts)
+└────────────┬──────────────┘
+             │ AI Gateway protocol → AI SDK doStream, in the extension
              ▼
-   openai-oauth proxy  http://127.0.0.1:10531/v1  (ChatGPT plan)
+   chatgpt.com Codex backend, with the teacher's ChatGPT login
 ```
 
 - The terminal is the real fx TUI via `libfx/browser` `createFxTerminal`,
   following the hospital_v2 print-template editor pattern.
+- fx's Wasm terminal only speaks the AI Gateway protocol, so its `fetch` is a
+  bridge that answers gateway requests from Codex with `@openai-oauth/ai-sdk`.
+  Extension pages may call chatgpt.com directly (host permissions skip CORS),
+  so there is no server or local proxy. Tested 2026-11-04.
+- The ChatGPT login comes from libfx's device sign-in (or paste-back sign-in)
+  in the side panel and is kept in `chrome.storage.local`.
 - Driver tools are just-bash custom commands, not MCP and not JS tools.
 - Commands cannot return images. A command prints
   `[[workspace-image /path.png]]` and the fetch bridge attaches those pixels
@@ -169,7 +176,7 @@ docs/                design.md, site.md
 2. Auto-login helper for agent testing in the T3 browser only.
 3. Annotation prototype on saved `runs/` images, A/B on `snap` and
    `previewGrid`.
-4. Side panel fx terminal through the openai-oauth bridge.
+4. Side panel fx terminal through the in-extension Codex bridge.
 5. `navigate`, `scrape`, `release`, `skip` against the live site.
 6. `solve` with the headless solver and the prototype's annotate code.
 7. Approval dialog and `submit`; the first real submission is done by the

@@ -5,6 +5,9 @@ packages:
 allowBuilds:
   esbuild: true
   "@napi-rs/canvas": true
+  # Native compression for just-bash in Node; the extension never uses them.
+  "@mongodb-js/zstd": false
+  node-liblzma: false
 
 minimumReleaseAgeExclude:
   - "@oxfmt/binding-android-arm-eabi@0.76.0"

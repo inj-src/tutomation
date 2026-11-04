@@ -4,5 +4,6 @@
     "jsx": "react-jsx",
     "strict": true,
     "noUncheckedIndexedAccess": true
-  }
+  },
+  "include": [".wxt/wxt.d.ts", "entrypoints", "lib", "env.d.ts", "wxt.config.ts"]
 }

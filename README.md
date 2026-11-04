@@ -11,7 +11,8 @@ See [`docs/design.md`](docs/design.md) for how it works and
 
 ```bash
 pnpm install
-npx openai-oauth --detach      # local ChatGPT-plan API on 127.0.0.1:10531
-pnpm --filter extension dev    # then load apps/extension/.output/chrome-mv3
+pnpm --filter extension build  # then load apps/extension/.output/chrome-mv3 unpacked
+                               # open the side panel and sign in with ChatGPT once
 pnpm test                      # annotate package tests
+pnpm --filter @repo/annotate prototype   # annotation A/B on saved runs/ (uses ~/.fx login)
 ```

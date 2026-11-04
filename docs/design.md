@@ -33,8 +33,11 @@ Side panel                           Udvash tab (content script)
   bridge that answers gateway requests from Codex with `@openai-oauth/ai-sdk`.
   Extension pages may call chatgpt.com directly (host permissions skip CORS),
   so there is no server or local proxy. Tested 2026-11-04.
-- The ChatGPT login comes from libfx's device sign-in (or paste-back sign-in)
-  in the side panel and is kept in `chrome.storage.local`.
+- ChatGPT sign-in is one click: libfx `startSignIn()` opens OpenAI's login in a
+  tab, and the side panel catches that tab's redirect to
+  `http://localhost:1455/auth/callback` (the job the "Sign in with ChatGPT"
+  helper extension does for hospital_v2), closes it and finishes sign-in. The
+  login is kept in `chrome.storage.local`.
 - Driver tools are just-bash custom commands, not MCP and not JS tools.
 - Commands cannot return images. A command prints
   `[[workspace-image /path.png]]` and the fetch bridge attaches those pixels

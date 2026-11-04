@@ -83,8 +83,12 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
         break
       }
       case "circle": {
-        const pad = pen * 3
-        ctx.ellipse((box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2, (box.x2 - box.x1) / 2 + pad, h / 2 + pad, -0.03, 0, Math.PI * 2)
+        // An ellipse inscribed in the box would cut the word's corners (its start, end
+        // and top stroke). Scaling the half-sizes by √2 makes it pass through the box's
+        // corners, so it encloses the whole word; the pen's width keeps it off the ink.
+        const rx = ((box.x2 - box.x1) / 2) * Math.SQRT2 + pen
+        const ry = (h / 2) * Math.SQRT2 + pen
+        ctx.ellipse((box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2, rx, ry, -0.03, 0, Math.PI * 2)
         break
       }
       case "tick": {

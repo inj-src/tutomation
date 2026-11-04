@@ -2,29 +2,19 @@
   "name": "tutomation",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.11.2",
   "scripts": {
-    "login": "tsx login.ts",
-    "typecheck": "tsc --noEmit",
-    "ai:probe": "tsx ai-probe.ts",
-    "evaluate": "tsx evaluate.ts"
-  },
-  "dependencies": {
-    "@excalidraw/excalidraw": "^0.18.1",
-    "ai": "6.0.272",
-    "openai-oauth-provider": "1.0.3",
-    "playwright": "1.62.1",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "roughjs": "^4.6.6",
-    "sharp": "0.35.4",
-    "zod": "4.5.4"
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "format": "turbo run format",
+    "typecheck": "turbo run typecheck"
   },
   "devDependencies": {
-    "@types/node": "26.4.0",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.5",
-    "esbuild": "^0.28.2",
-    "tsx": "4.23.13",
+    "oxfmt": "0.76.0",
+    "oxlint": "1.91.0",
+    "turbo": "2.11.10",
     "typescript": "7.0.2"
   }
 }

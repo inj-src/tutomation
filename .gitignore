@@ -1,5 +1,16 @@
 node_modules/
+.output/
+.wxt/
+.turbo/
+dist/
+coverage/
+*.tsbuildinfo
+*.local
+
+# Secrets and private site data
+.env
+.env.*
+!.env.example
 .auth/
-playwright-report/
-test-results/
+captures/
 runs/

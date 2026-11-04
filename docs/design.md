@@ -1,0 +1,176 @@
+# Tutomation v3 design
+
+Agent-first assistant for evaluating handwritten scripts on the Udvash teacher
+portal. Decisions below were settled on 2026-11-04; site facts live in
+[`site.md`](./site.md).
+
+Priority: **make it work and make it accurate first; optimise cost later.**
+
+## Shape
+
+Everything runs inside one WXT browser extension in the teacher's own Chrome
+session. There is no server, no Playwright, and no local vision model.
+
+```text
+Side panel                          Udvash tab (content script)
+┌──────────────────────────┐        ┌─────────────────────────────┐
+│ fx terminal (fx-term.wasm)│  msgs  │ site actions (navigate,     │
+│  driver: gpt-6-luna       │◀──────▶│  scrape, release, skip,     │
+│  just-bash workspace with │        │  submit POST)               │
+│  custom commands          │        │ approval dialog (shadcn in  │
+│ solver: createFxAgent     │        │  createShadowRootUi)        │
+│  (fx-core.wasm), gpt-6.1-sol       └─────────────────────────────┘
+└────────────┬─────────────┘
+             │ fetch bridge (AI Gateway protocol → AI SDK doStream)
+             ▼
+   openai-oauth proxy  http://127.0.0.1:10531/v1  (ChatGPT plan)
+```
+
+- The terminal is the real fx TUI via `libfx/browser` `createFxTerminal`,
+  following the hospital_v2 print-template editor pattern.
+- Driver tools are just-bash custom commands, not MCP and not JS tools.
+- Commands cannot return images. A command prints
+  `[[workspace-image /path.png]]` and the fetch bridge attaches those pixels
+  to the next model request.
+- The user logs in to the portal. The extension never handles credentials.
+
+## Driver commands
+
+| command | does |
+|---|---|
+| `navigate [category] [entry]` | lists categories, or a category's entries, or opens an entry's next script |
+| `scrape` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/` |
+| `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
+| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve: <comment>`, `skipped`, `not-saved` or `expired` |
+| `release` | sends Exit for whatever script is running (the site's own Exit) |
+| `skip "<reason>"` | Exit plus add the script `Id` to the session skip list |
+| `log` | prints `log.jsonl` |
+
+The driver's instructions live in the workspace `/AGENTS.md`.
+
+### Hard stops
+
+The driver stops, explains in the terminal, and waits for the user when:
+
+1. the tab lands on the login page;
+2. a running evaluation exists for a different entry (it may `release` it);
+3. the open page's student id or page count differs from what was solved;
+4. the solver reports low confidence or flags blank, unreadable, or wrong-question;
+5. marks fall outside `0…MarksPerQuestion`;
+6. too little time is left on the evaluation window;
+7. any tool error it cannot explain.
+
+A script that is too risky to grade is skipped. If the site hands back a
+skipped script, the driver moves to the next entry instead of looping.
+
+## The lock
+
+Udvash allows one running script per account. **We never bypass it.**
+Throughput comes from a fast solve, not parallel scripts. Each script gets one
+solver run that sees all of its pages.
+
+## Evaluation window
+
+`EvaluationTime` is 5 minutes. After it ends the site does not log the teacher
+out, but a submit is silently not saved. So:
+
+- `submit` refuses after about 4m30s from `EvaluationStartTime` and tells the
+  driver to `release` and reopen;
+- solutions are cached by script `Id`, so a reopened script is not re-solved;
+- after posting, `submit` checks the save actually happened (next script or no
+  running script, pending count dropped) and otherwise reports `not-saved`.
+
+## Solver
+
+A fresh headless `createFxAgent` on `gpt-6.1-sol` per script. Its first prompt
+holds the question/sample-answer image and every script page (limit 8 images,
+6 MiB). Its JS tools:
+
+| tool | does |
+|---|---|
+| `rotate(page, 90/180/270)` | the model decides orientation; returns the upright page with the grid |
+| `zoom(page, x1, y1, x2, y2)` | returns that region with a finer grid, still in page units |
+| `annotate(page, marks[])` | sets the page's marks |
+| `preview(page)` | returns the rendered page exactly as it would be submitted |
+| `finish(marks, summary, confidence, flags)` | ends the run |
+
+### Coordinates: grid plus ink snapping
+
+- Pages the model reads carry a thin cyan grid at about 35% opacity, labelled
+  0–100 on all four edges, lines every 10 and faint lines every 5. Marks are
+  given in those units. The grid is never on the submitted image.
+- **Ink snapping** tightens each mark to the student's ink inside the model's
+  box plus about one grid cell of margin:
+  1. adaptive threshold: a pixel is ink when clearly darker than its local
+     neighbourhood (handles shadows and show-through from the back page);
+  2. ignore red pixels (printed margins, our own marks) and tiny specks
+     (watermark dots, noise);
+  3. join ink into strokes; keep strokes whose centre lies inside the model's
+     box;
+  4. if the snapped box shrinks, grows, or moves too much, keep the model's
+     box unchanged;
+  5. underline sits just under the snapped bottom; circles wrap the snapped
+     box; ticks and crosses go at its right end; comments are not snapped but
+     placed in the nearest blank area so they never cover handwriting.
+
+### A/B flags
+
+Kept until the prototype shows a winner:
+
+- `snap`: on / off;
+- `previewGrid`: show the grid on `preview` images, or show exactly the
+  submitted image.
+
+### Marking rules
+
+Carried over from v1, to be refined later:
+
+- numbers written as `01`, not `1`;
+- comments are 2 to 3 words, in English;
+- underline wrong lines or portions, circle wrong words or formulas, tick
+  correct portions where useful; mix freely.
+
+## Approval and submit
+
+Submit is a same-origin `fetch` from the content script that mirrors the
+site's own form POST, using the page's `__RequestVerificationToken`. SAQ is
+supported first; online-written waits for a captured submit.
+
+Before posting, a shadcn dialog injected into the Udvash page shows the
+question/sample answer and the annotated script side by side, with:
+
+- editable marks, a countdown to the cutoff, solver confidence and flags;
+- a comment box that is always logged with the decision;
+- **Approve & Submit**, **Re-solve** (sends the comment to the solver as a
+  hint), and **Skip**.
+
+A header button in the side panel reopens a pending dialog. The pending item
+lives in `chrome.storage.session`.
+
+## Persistence
+
+- The fx terminal session is saved in IndexedDB and resumes when the panel
+  reopens.
+- Each finished script appends a line to `log.jsonl`: `Id`, entry, marks,
+  decision, comment, confidence, duration. These comments are the feedback set
+  for tuning the solver later.
+
+## Layout
+
+```text
+apps/extension/      WXT: side panel (fx terminal) and content script
+packages/annotate/   grid, ink snapping, rotation, rendering over ImageData
+docs/                design.md, site.md
+```
+
+## Build order
+
+1. Scaffold this layout.
+2. Auto-login helper for agent testing in the T3 browser only.
+3. Annotation prototype on saved `runs/` images, A/B on `snap` and
+   `previewGrid`.
+4. Side panel fx terminal through the openai-oauth bridge.
+5. `navigate`, `scrape`, `release`, `skip` against the live site.
+6. `solve` with the headless solver and the prototype's annotate code.
+7. Approval dialog and `submit`; the first real submission is done by the
+   user.

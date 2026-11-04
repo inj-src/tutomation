@@ -1,0 +1,28 @@
+{
+  "name": "extension",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint entrypoints lib",
+    "format": "oxfmt --write entrypoints lib wxt.config.ts",
+    "postinstall": "wxt prepare"
+  },
+  "dependencies": {
+    "@repo/annotate": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@wxt-dev/module-react": "1.2.2",
+    "tailwindcss": "4.3.4",
+    "typescript": "7.0.2",
+    "wxt": "0.21.5"
+  }
+}

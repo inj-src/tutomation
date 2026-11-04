@@ -51,7 +51,7 @@ Side panel                           Udvash tab (content script)
 | `navigate [category] [entry]` | lists categories, or a category's entries, or opens an entry's next script |
 | `scrape` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/` |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
-| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve: <comment>`, `skipped`, `not-saved` or `expired` |
+| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve: <comment>`, `skipped` or `not-saved` |
 | `release` | sends Exit for whatever script is running (the site's own Exit) |
 | `skip "<reason>"` | Exit plus add the script `Id` to the session skip list |
 | `log` | prints `log.jsonl` |
@@ -67,8 +67,7 @@ The driver stops, explains in the terminal, and waits for the user when:
 3. the open page's student id or page count differs from what was solved;
 4. the solver reports low confidence or flags blank, unreadable, or wrong-question;
 5. marks fall outside `0…MarksPerQuestion`;
-6. too little time is left on the evaluation window;
-7. any tool error it cannot explain.
+6. any tool error it cannot explain.
 
 A script that is too risky to grade is skipped. If the site hands back a
 skipped script, the driver moves to the next entry instead of looping.
@@ -81,18 +80,22 @@ solver run that sees all of its pages.
 
 ## Evaluation window
 
-`EvaluationTime` is 5 minutes. After it ends the site does not log the teacher
-out, but a submit is silently not saved. So:
+The page code only enforces a 5-second minimum before Submit (`EvaluationTime`
+is seconds; see `site.md`). The "submits stop saving after 5 minutes" belief
+was an assumption, so there is no cutoff. Instead:
 
-- `submit` refuses after about 4m30s from `EvaluationStartTime` and tells the
-  driver to `release` and reopen;
 - solutions are cached by script `Id`, so a reopened script is not re-solved;
 - after posting, `submit` checks the save actually happened (next script or no
   running script, pending count dropped) and otherwise reports `not-saved`.
 
 ## Solver
 
-A fresh headless `createFxAgent` on `gpt-6.1-sol` per script. Its first prompt
+A fresh headless `createFxAgent` on `gpt-6.1-sol` (effort high) per script,
+running in the side panel with libfx's own `codex` provider and the teacher's
+ChatGPT login (works from an extension page; verified live). The solver's page
+state and tools live in `packages/annotate/src/solver.ts` behind a small canvas
+`Platform`, shared by the Node prototype (`@napi-rs/canvas`) and the extension
+(`OffscreenCanvas`). Defaults: `snap` on, `previewGrid` off. Its first prompt
 holds the question/sample-answer image and every script page (limit 8 images,
 6 MiB). Its JS tools:
 
@@ -149,7 +152,7 @@ supported first; online-written waits for a captured submit.
 Before posting, a shadcn dialog injected into the Udvash page shows the
 question/sample answer and the annotated script side by side, with:
 
-- editable marks, a countdown to the cutoff, solver confidence and flags;
+- editable marks, solver confidence and flags;
 - a comment box that is always logged with the decision;
 - **Approve & Submit**, **Re-solve** (sends the comment to the solver as a
   hint), and **Skip**.

@@ -1,7 +1,7 @@
 import { Bash, defineCommand } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
-import { navigateCommand, releaseCommand, scrapeCommand, skipCommand } from "./commands"
+import { navigateCommand, releaseCommand, scrapeCommand, skipCommand, solveCommand } from "./commands"
 
 const ROOT = "/tutomation"
 const PORTAL = "https://teacher.udvash-unmesh.com/"
@@ -25,17 +25,20 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 | \`navigate <c>\` | numbered questions of category \`c\` |
 | \`navigate <c> <q>\` | opens the next script of question \`q\` in the teacher's tab |
 | \`scrape\` | saves the open script's question/sample answer and pages under \`/run/<id>/\` |
+| \`solve\` | grades the scraped script with a separate solver (1–3 minutes); prints marks, confidence and a summary |
+| \`solve --note "<text>"\` | grades it again, taking the teacher's note into account |
 | \`release\` | abandons whatever script is running on the account (the portal's own switch) |
 | \`skip "<reason>"\` | abandons the open script and remembers it as skipped |
 
-Coming next: \`solve\`, \`submit\`, \`log\`.
+Coming next: \`submit\`, \`log\`.
 
 ## Loop
 
 1. \`navigate\` → pick a category → pick a question → \`navigate <c> <q>\`.
 2. \`scrape\`.
-3. (\`solve\`, then \`submit\`, once they exist.)
-4. Repeat with the same question while it has pending scripts.
+3. \`solve\`. If it prints STOP, tell the teacher why and wait.
+4. (\`submit\`, once it exists. Until then, stop after \`solve\` and report the result.)
+5. Repeat with the same question while it has pending scripts.
 
 ## Rules
 
@@ -83,7 +86,7 @@ export function createWorkspace(): FxWorkspace {
     cwd: ROOT,
     env: { HOME: ROOT },
     files: { [`${ROOT}/AGENTS.md`]: AGENTS_MD },
-    customCommands: [statusCommand, navigateCommand, scrapeCommand, releaseCommand, skipCommand],
+    customCommands: [statusCommand, navigateCommand, scrapeCommand, solveCommand, releaseCommand, skipCommand],
   })
   // For end-to-end tests: run a workspace command without the model, from the side panel's console.
   ;(globalThis as { tutomation?: unknown }).tutomation = { exec: (command: string) => bash.exec(command, { rawScript: true }), fs: bash.fs }

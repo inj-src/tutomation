@@ -122,15 +122,17 @@ async function release() {
   }
 }
 
-let shownReference: { el: HTMLElement; display: string } | null = null
+/** What was changed to photograph the reference, so `hide-reference` can put it back. */
+let shownReference: { answer: HTMLElement | null; display: string; hidden: { el: HTMLElement; visibility: string }[] } | null = null
 
 function hideReference() {
   if (!shownReference) return
-  shownReference.el.style.display = shownReference.display
+  if (shownReference.answer) shownReference.answer.style.display = shownReference.display
+  for (const { el, visibility } of shownReference.hidden) el.style.visibility = visibility
   shownReference = null
 }
 
-function readEvaluation(): Evaluation {
+async function readEvaluation(): Promise<Evaluation> {
   const form = document.querySelector<HTMLFormElement>("#ExamSaqQuestionDisplayForm, #ExamOnlineWrittenQuestionDisplayForm")
   if (!form) throw new Error("This tab is not an open evaluation page.")
   const field = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | null)?.value ?? ""
@@ -154,26 +156,61 @@ function readEvaluation(): Evaluation {
     evaluationStartTime: field("EvaluationStartTime"),
     totalPendingCount: Number(field("TotalPendingCount")),
     imageUrls,
-    referenceRect: showReference(),
+    referenceRect: await showReference(),
     redirectMsg: new URLSearchParams(location.search).get("redirectMsg"),
   }
 }
 
-/** Shows the sample answer and returns the question + sample answer area in document pixels. */
-function showReference(): Rect | null {
+const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * Shows the sample answer, waits for its layout to settle (MathJax formulas
+ * typeset after it appears), hides anything that would cover it in a
+ * full-page screenshot, and returns the question + sample answer area in
+ * document pixels.
+ */
+async function showReference(): Promise<Rect | null> {
   const button = document.querySelector("#SampleAns")
   const header = button?.closest("thead") ?? button?.closest("table")
   const answer = document.querySelector<HTMLElement>("#toggleCE")
   if (!header) return null
-  if (answer && getComputedStyle(answer).display === "none") {
-    shownReference ??= { el: answer, display: answer.style.display }
-    answer.style.display = "block"
+  hideReference()
+  shownReference = { answer, display: answer?.style.display ?? "", hidden: [] }
+  if (answer && getComputedStyle(answer).display === "none") answer.style.display = "block"
+
+  const parts: Element[] = answer ? [header, answer] : [header]
+  const measure = (): Rect => {
+    const rects = parts.map((el) => el.getBoundingClientRect())
+    const left = Math.min(...rects.map((r) => r.left))
+    const top = Math.min(...rects.map((r) => r.top))
+    const right = Math.max(...rects.map((r) => r.right))
+    const bottom = Math.max(...rects.map((r) => r.bottom))
+    return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
   }
-  const parts: (Element | null)[] = [header, answer]
-  const rects = parts.filter((el): el is Element => el !== null).map((el) => el.getBoundingClientRect())
-  const left = Math.min(...rects.map((r) => r.left))
-  const top = Math.min(...rects.map((r) => r.top))
-  const right = Math.max(...rects.map((r) => r.right))
-  const bottom = Math.max(...rects.map((r) => r.bottom))
-  return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
+  // Settled = the same height three checks in a row (up to 3 s).
+  let rect = measure()
+  for (let stable = 0, tries = 0; stable < 3 && tries < 20; tries++) {
+    await frame()
+    await sleep(150)
+    const next = measure()
+    stable = Math.abs(next.height - rect.height) < 1 ? stable + 1 : 0
+    rect = next
+  }
+
+  // Hide what could cover it: pinned elements (they move when the screenshot
+  // grows the viewport) and anything else overlapping, except its own content.
+  const viewport = (r: DOMRect) => ({ x: r.left + scrollX, y: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY })
+  for (const el of document.body.querySelectorAll<HTMLElement>("*")) {
+    if (parts.some((p) => p.contains(el) || el.contains(p))) continue
+    const style = getComputedStyle(el)
+    if (style.visibility === "hidden" || style.display === "none") continue
+    const pinned = style.position === "fixed" || style.position === "sticky"
+    const r = viewport(el.getBoundingClientRect())
+    const overlaps = r.x < rect.x + rect.width && r.right > rect.x && r.y < rect.y + rect.height && r.bottom > rect.y && r.right > r.x && r.bottom > r.y
+    if (!pinned && !overlaps) continue
+    shownReference.hidden.push({ el, visibility: el.style.visibility })
+    el.style.visibility = "hidden"
+  }
+  return rect
 }

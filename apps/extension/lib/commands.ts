@@ -2,6 +2,7 @@ import { defineCommand } from "just-bash/browser"
 
 import type { Category, Entry, Evaluation } from "./messages"
 import { ask, captureRegion, download, goTo, portalTab, PORTAL } from "./portal"
+import { solveScript } from "./solve"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
@@ -29,15 +30,21 @@ const ok = (lines: string[]): Result => ({ stdout: `${lines.join("\n")}\n`, stde
 const fail = (message: string, exitCode = 1): Result => ({ stdout: "", stderr: `${message}\n`, exitCode })
 
 /** Every command fails the same way: a short message the driver can act on. */
-const guarded = (name: string, run: (args: string[], fs: Fs) => Promise<Result>) =>
+const guarded = (name: string, run: (args: string[], fs: Fs, signal?: AbortSignal) => Promise<Result>) =>
   defineCommand(name, async (args, ctx) => {
     try {
-      return await run(args, ctx.fs)
+      return await run(args, ctx.fs, ctx.signal)
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error))
     }
   })
-type Fs = { writeFile(path: string, content: string | Uint8Array): Promise<void>; mkdir(path: string, options?: { recursive?: boolean }): Promise<void> }
+type Fs = {
+  writeFile(path: string, content: string | Uint8Array): Promise<void>
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+  exists(path: string): Promise<boolean>
+  readFile(path: string): Promise<string>
+  readFileBuffer(path: string): Promise<Uint8Array>
+}
 
 const pad = (value: string | number, width: number) => String(value).padStart(width)
 
@@ -184,4 +191,56 @@ export const skipCommand = guarded("skip", async (args) => {
   state.skipped.set(open.evaluation.id, reason)
   state.open = null
   return ok([`Skipped script ${open.evaluation.id}: ${reason}`, "If the portal hands it back, move on to another question."])
+})
+
+/** Below this the driver must stop and ask: the grade is a guess. */
+const MIN_CONFIDENCE = 0.6
+
+const mimeOf = (path: string) => (path.endsWith(".png") ? "image/png" : "image/jpeg")
+
+export const solveCommand = guarded("solve", async (args, fs, signal) => {
+  const noteAt = args.indexOf("--note")
+  const note = noteAt >= 0 ? args.slice(noteAt + 1).join(" ").trim() : undefined
+  const open = state.open
+  if (!open?.dir) return fail("Nothing to solve: open a script with `navigate`, then run `scrape`.")
+  const dir = open.dir
+  const max = open.evaluation.marksPerQuestion
+
+  // Solutions are kept per script: a reopened script is not graded twice unless the teacher asks.
+  if (!note && (await fs.exists(`${dir}/solution.json`))) {
+    const saved = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as { result: { marks: number; confidence: number; summary: string } }
+    return ok([`Already solved: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}. ${saved.result.summary}`, `Details: ${dir}/solution.json`])
+  }
+
+  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
+  const output = await solveScript({
+    scriptId: open.evaluation.id,
+    maxMarks: max,
+    reference: { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) },
+    pages: await Promise.all(script.pages.map(async (path) => ({ bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) }))),
+    note,
+    signal,
+  })
+  const annotated: string[] = []
+  for (const [i, bytes] of output.annotated.entries()) {
+    const path = `${dir}/annotated-${i + 1}.jpg`
+    await fs.writeFile(path, bytes)
+    annotated.push(path)
+  }
+  const { result } = output
+  await fs.writeFile(`${dir}/solution.json`, JSON.stringify({ result, note, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2))
+
+  const problems = [
+    ...(result.marks < 0 || result.marks > max ? [`marks ${result.marks} are outside 0–${max}`] : []),
+    ...(result.confidence < MIN_CONFIDENCE ? [`confidence ${result.confidence} is below ${MIN_CONFIDENCE}`] : []),
+    ...(result.flags.length ? [`flags: ${result.flags.join(", ")}`] : []),
+  ]
+  return ok([
+    `Solved script ${open.evaluation.id} in ${output.seconds}s: ${result.marks}/${max}, confidence ${result.confidence}.`,
+    result.summary,
+    `Annotated pages: ${annotated.join(", ")}`,
+    ...(problems.length
+      ? [`STOP: ${problems.join("; ")}. Tell the teacher in one or two sentences and wait; if the script is unusable, \`skip\` it.`]
+      : ["Next: `submit` (the teacher approves it in the portal tab)."]),
+  ])
 })

@@ -1,0 +1,85 @@
+import { createSolver, DEFAULT_SOLVER_OPTIONS, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
+import { createFxAgent } from "libfx/browser"
+
+import { activity } from "./activity"
+import { freshCredentials, saveCredentials } from "./chatgpt-auth"
+
+/** The solver: a stronger model than the driver, thinking hard. Accuracy first; cost later. */
+const SOLVER_MODEL = { id: "gpt-6.1-sol", effort: "high" as const }
+/** libfx takes at most 8 images per prompt: the reference plus up to 7 pages. */
+const MAX_PAGES = 7
+
+/** The browser's OffscreenCanvas as the solver's canvas platform. */
+const platform: Platform = {
+  createCanvas: (width, height) => new OffscreenCanvas(width, height) as unknown as Canvas,
+  async encode(canvas, format) {
+    const blob = await (canvas as unknown as OffscreenCanvas).convertToBlob({ type: `image/${format}`, quality: 0.95 })
+    return toBase64(new Uint8Array(await blob.arrayBuffer()))
+  },
+}
+
+export function toBase64(bytes: Uint8Array) {
+  let binary = ""
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
+  return btoa(binary)
+}
+
+export const fromBase64 = (data: string) => Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+
+export interface SolveInput {
+  scriptId: string
+  maxMarks: number
+  reference: { bytes: Uint8Array; mimeType: string }
+  pages: { bytes: Uint8Array; mimeType: string }[]
+  note?: string
+  signal?: AbortSignal
+}
+
+export interface SolveOutput {
+  result: SolverResult
+  /** Annotated pages as JPEG, the format the portal's own editor submits. */
+  annotated: Uint8Array[]
+  pages: ReturnType<ReturnType<typeof createSolver>["pages"]>
+  seconds: number
+  usage: unknown
+}
+
+/** Grades one scraped script with a fresh solver agent and renders its annotated pages. */
+export async function solveScript(input: SolveInput): Promise<SolveOutput> {
+  if (input.pages.length > MAX_PAGES) throw new Error(`The script has ${input.pages.length} pages; the solver takes at most ${MAX_PAGES}.`)
+  const images = await Promise.all(input.pages.map((p) => createImageBitmap(new Blob([p.bytes as BlobPart], { type: p.mimeType }))))
+  const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS })
+  const agent = createFxAgent({
+    name: "solver",
+    provider: "codex",
+    credentials: () => freshCredentials(),
+    onCredentials: (credentials) => saveCredentials(credentials),
+    model: SOLVER_MODEL,
+    instructions: solver.instructions,
+    tools: solver.tools,
+  })
+  const started = Date.now()
+  const label = `solving ${input.scriptId}`
+  activity.set(`${label}: reading`)
+  try {
+    const turn = agent.session().prompt(
+      await solver.prompt({ reference: toBase64(input.reference.bytes), referenceMimeType: input.reference.mimeType, maxMarks: input.maxMarks, note: input.note }),
+      { signal: input.signal },
+    )
+    for await (const event of turn) {
+      if (event.type === "tool_start") {
+        const page = (event.input as { page?: number } | undefined)?.page
+        activity.set(`${label}: ${event.name}${page ? ` page ${page}` : ""}`)
+      }
+    }
+    const ended = await turn.result
+    const result = solver.result()
+    if (!result) throw new Error(`The solver stopped without finishing (${ended.stopReason}${ended.error ? `: ${ended.error.message}` : ""}).`)
+    const annotated = await Promise.all(solver.rendered().map(async ({ canvas }) => fromBase64(await platform.encode(canvas, "jpeg"))))
+    return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage: ended.usage }
+  } finally {
+    activity.set(null)
+    images.forEach((image) => image.close())
+    await agent.close()
+  }
+}

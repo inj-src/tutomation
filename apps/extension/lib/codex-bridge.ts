@@ -12,8 +12,6 @@ import { freshCredentials } from "./chatgpt-auth"
  * request through this bridge runs on it. The solver does not use the bridge.
  */
 export const DRIVER_MODEL = { id: "gpt-6-luna", effort: "medium" } as const
-/** A request that streams nothing back for this long is treated as stalled. */
-const STALL_MS = 120_000
 
 /**
  * fx's WebAssembly terminal only speaks the AI Gateway protocol. This `fetch`
@@ -60,14 +58,10 @@ type Body = {
 async function languageModel(request: Request) {
   const modelId = DRIVER_MODEL.id
   const body = (await request.json()) as Body
-  const stalled = new AbortController()
   const started = Date.now()
-  let lastPart = started
   let answering = false
   const tick = setInterval(() => {
-    const quiet = Date.now() - lastPart
-    if (quiet > STALL_MS) stalled.abort()
-    else if (!answering) activity.set(`driver: waiting for the model ${Math.round((Date.now() - started) / 1000)}s`)
+    if (!answering) activity.set(`driver: waiting for the model ${Math.round((Date.now() - started) / 1000)}s`)
   }, 1_000)
   const done = () => {
     clearInterval(tick)
@@ -91,7 +85,7 @@ async function languageModel(request: Request) {
       maxOutputTokens: body.maxOutputTokens,
       temperature: body.temperature,
       topP: body.topP,
-      abortSignal: AbortSignal.any([request.signal, stalled.signal]),
+      abortSignal: request.signal,
       providerOptions: {
         openai: {
           // The pinned OpenAI adapter predates this model name and would drop its reasoning options.
@@ -117,7 +111,6 @@ async function languageModel(request: Request) {
         for (;;) {
           const { done: finished, value: part } = await reader.read()
           if (finished) break
-          lastPart = Date.now()
           if (part.type === "text-delta" || part.type.startsWith("tool-")) {
             answering = true
             activity.set(null)
@@ -125,12 +118,8 @@ async function languageModel(request: Request) {
           send(controller, part)
         }
       } catch (error) {
-        // A stalled or failed request ends with an error fx can show, never a silent hang.
-        const message = stalled.signal.aborted
-          ? `The model sent nothing for ${STALL_MS / 1000}s, so the request was stopped. Retry.`
-          : error instanceof Error
-            ? error.message
-            : String(error)
+        // A failed request ends with an error fx can show.
+        const message = error instanceof Error ? error.message : String(error)
         if (!request.signal.aborted) send(controller, { type: "error", error: message })
       } finally {
         done()

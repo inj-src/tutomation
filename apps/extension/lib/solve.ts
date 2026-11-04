@@ -4,8 +4,12 @@ import { createFxAgent } from "libfx/browser"
 import { activity } from "./activity"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
 
-/** The solver: a stronger model than the driver, thinking hard. Accuracy first; cost later. */
-const SOLVER_MODEL = { id: "gpt-6.1-sol", effort: "high" as const }
+/**
+ * The solver: the stronger model. Effort low: on test scripts high reasoning
+ * gave the same grades and the time goes on round trips, not thinking
+ * (2026-11-04; `gpt-6-luna` was not reliable enough to grade).
+ */
+const SOLVER_MODEL = { id: "gpt-6.1-sol", effort: "low" as const }
 /** libfx takes at most 8 images per prompt: the reference plus up to 7 pages. */
 const MAX_PAGES = 7
 
@@ -48,7 +52,9 @@ export interface SolveOutput {
 export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   if (input.pages.length > MAX_PAGES) throw new Error(`The script has ${input.pages.length} pages; the solver takes at most ${MAX_PAGES}.`)
   const images = await Promise.all(input.pages.map((p) => createImageBitmap(new Blob([p.bytes as BlobPart], { type: p.mimeType }))))
-  const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS })
+  // `finish` ends the turn at once: no closing message, one round trip saved.
+  const finished = new AbortController()
+  const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const agent = createFxAgent({
     name: "solver",
     provider: "codex",
@@ -64,15 +70,20 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   try {
     const turn = agent.session().prompt(
       await solver.prompt({ reference: toBase64(input.reference.bytes), referenceMimeType: input.reference.mimeType, maxMarks: input.maxMarks, note: input.note }),
-      { signal: input.signal },
+      { signal: input.signal ? AbortSignal.any([input.signal, finished.signal]) : finished.signal },
     )
-    for await (const event of turn) {
-      if (event.type === "tool_start") {
-        const page = (event.input as { page?: number } | undefined)?.page
-        activity.set(`${label}: ${event.name}${page ? ` page ${page}` : ""}`)
+    try {
+      for await (const event of turn) {
+        if (event.type === "tool_start") {
+          const page = (event.input as { page?: number } | undefined)?.page
+          activity.set(`${label}: ${event.name}${page ? ` page ${page}` : ""}`)
+        }
       }
+    } catch (error) {
+      // Ending the turn after `finish` is expected; anything else is a real failure.
+      if (!solver.result()) throw error
     }
-    const ended = await turn.result
+    const ended = await turn.result.catch((error: unknown) => ({ stopReason: "error", error: { message: String(error) }, usage: undefined }))
     const result = solver.result()
     if (!result) throw new Error(`The solver stopped without finishing (${ended.stopReason}${ended.error ? `: ${ended.error.message}` : ""}).`)
     const annotated = await Promise.all(solver.rendered().map(async ({ canvas }) => fromBase64(await platform.encode(canvas, "jpeg"))))

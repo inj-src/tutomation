@@ -38,7 +38,7 @@ export interface Platform {
 export interface SolverOptions {
   /** Tighten marks to the student's ink. */
   snap: boolean
-  /** Show the grid on `preview` images too (otherwise preview = what is submitted). */
+  /** Show the grid on the pages `annotate` returns (otherwise they show exactly what is submitted). */
   previewGrid: boolean
 }
 
@@ -76,8 +76,14 @@ const box = {
   additionalProperties: false,
 }
 
-export function createSolver(input: { platform: Platform; pages: Drawable[]; options?: SolverOptions }) {
-  const { platform } = input
+export function createSolver(input: {
+  platform: Platform
+  pages: Drawable[]
+  options?: SolverOptions
+  /** Called once `finish` has recorded the result, so the host can end the turn without a closing message. */
+  onFinish?: () => void
+}) {
+  const { platform, onFinish } = input
   const options = input.options ?? DEFAULT_SOLVER_OPTIONS
   const pages: Page[] = input.pages.map((image) => ({ image, rotation: 0, marks: [] }))
   let result: SolverResult | null = null
@@ -170,7 +176,9 @@ export function createSolver(input: { platform: Platform; pages: Drawable[]; opt
     },
     {
       name: "annotate",
-      description: "Sets all marks for one page, replacing earlier marks on it.",
+      description: options.previewGrid
+        ? "Sets all marks for one page, replacing earlier marks on it, and returns the page with the marks drawn and the grid."
+        : "Sets all marks for one page, replacing earlier marks on it, and returns the page exactly as it will be submitted.",
       inputSchema: {
         type: "object",
         properties: {
@@ -189,21 +197,11 @@ export function createSolver(input: { platform: Platform; pages: Drawable[]; opt
         additionalProperties: false,
       },
       idempotent: true,
-      execute({ page: n, marks }: { page: number; marks: Mark[] }) {
-        pageOf(n).marks = marks
-        return `Page ${n}: ${marks.length} marks set. Call preview to check them.`
-      },
-    },
-    {
-      name: "preview",
-      description: options.previewGrid
-        ? "Returns a page with its marks drawn, with the grid, so you can check placement."
-        : "Returns a page exactly as it will be submitted: marks drawn, no grid.",
-      inputSchema: { type: "object", properties: { page: { type: "integer" } }, required: ["page"], additionalProperties: false },
-      idempotent: true,
-      async execute({ page: n }: { page: number }) {
-        const { canvas } = rendered(pageOf(n))
-        return image(`Page ${n} preview.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
+      async execute({ page: n, marks }: { page: number; marks: Mark[] }) {
+        const page = pageOf(n)
+        page.marks = marks
+        const { canvas } = rendered(page)
+        return image(`Page ${n}: ${marks.length} marks. Check that each sits on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
       },
     },
     {
@@ -218,6 +216,8 @@ export function createSolver(input: { platform: Platform; pages: Drawable[]; opt
       idempotent: true,
       execute(input: SolverResult) {
         result = input
+        // Let the tool call complete first, then the host may end the turn.
+        if (input && onFinish) setTimeout(onFinish, 0)
         return "Recorded."
       },
     },

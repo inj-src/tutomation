@@ -16,19 +16,20 @@ import { createSolver, type Canvas, type Platform, type SolverOptions } from "..
 import { loadCodexCredentials, saveCodexCredentials } from "./codex-auth"
 
 const RUNS = resolve(import.meta.dirname, "../../../runs")
-const MODEL = { id: "gpt-6.1-sol", effort: "high" as const }
 
 const { values: args } = parseArgs({
   options: {
     snap: { type: "string", default: "on,off" },
     "preview-grid": { type: "string", default: "on,off" },
     only: { type: "string" },
+    // Comma-separated model:effort pairs to compare, e.g. gpt-6.1-sol:high,gpt-6-luna:low
+    models: { type: "string", default: "gpt-6.1-sol:low" },
   },
 })
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
-type Variant = SolverOptions
-const variantName = (v: Variant) => `snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}`
+type Variant = SolverOptions & { model: { id: string; effort: "low" | "medium" | "high" } }
+const variantName = (v: Variant) => `${v.model.id}-${v.model.effort}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -40,7 +41,9 @@ async function solve(run: string, maxScore: number, variant: Variant) {
   const dir = join(RUNS, run)
   const files = (await readdir(dir)).filter((f) => /^student-script-original-\d+\.png$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)![0]) - parseInt(b.match(/\d+/)![0]))
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
-  const solver = createSolver({ platform, pages: images, options: variant })
+  // `finish` ends the turn at once: no closing message, one round trip saved.
+  const finished = new AbortController()
+  const solver = createSolver({ platform, pages: images, options: variant, onFinish: () => finished.abort() })
   const reference = (await readFile(join(dir, "reference.png"))).toString("base64")
   const log: string[] = [`# ${run} — ${variantName(variant)}\n`]
 
@@ -50,19 +53,25 @@ async function solve(run: string, maxScore: number, variant: Variant) {
     provider: "codex",
     credentials: loadCodexCredentials,
     onCredentials: saveCodexCredentials,
-    model: MODEL,
+    model: variant.model,
     instructions: solver.instructions,
     tools: solver.tools,
   })
 
   const started = Date.now()
-  const turn = agent.session().prompt(await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore }))
-  for await (const event of turn) {
-    if (event.type === "tool_start") log.push(`\n**${event.name}** \`${JSON.stringify(event.input)}\``)
-    if (event.type === "tool_end" && event.isError) log.push(`  ⚠ ${event.content}`)
-    if (event.type === "text_delta") log.push(event.delta)
+  let toolCalls = 0
+  const turn = agent.session().prompt(await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore }), { signal: finished.signal })
+  try {
+    for await (const event of turn) {
+      if (event.type === "tool_start") toolCalls++
+      if (event.type === "tool_start") log.push(`\n**${event.name}** \`${JSON.stringify(event.input)}\` (+${Math.round((Date.now() - started) / 1000)}s)`)
+      if (event.type === "tool_end" && event.isError) log.push(`  ⚠ ${event.content}`)
+      if (event.type === "text_delta") log.push(event.delta)
+    }
+  } catch (error) {
+    if (!solver.result()) throw error
   }
-  const result = await turn.result
+  const result = await turn.result.catch((error: unknown) => ({ stopReason: "error", error: { message: String(error) }, usage: undefined }))
   await agent.close()
 
   const out = join(dir, "v3", variantName(variant))
@@ -82,6 +91,7 @@ async function solve(run: string, maxScore: number, variant: Variant) {
     v1Score: JSON.parse(await readFile(join(dir, "metadata.json"), "utf8")).score,
     maxScore,
     seconds: Math.round((Date.now() - started) / 1000),
+    toolCalls,
     stopReason: result.stopReason,
     error: result.error,
     usage: result.usage,
@@ -103,7 +113,11 @@ for (const run of (await readdir(RUNS)).sort()) {
 }
 
 const variants: Variant[] = []
-for (const snap of flagValues(args.snap)) for (const previewGrid of flagValues(args["preview-grid"])) variants.push({ snap, previewGrid })
+for (const pair of args.models.split(",")) {
+  const [id, effort = "high"] = pair.trim().split(":")
+  for (const snap of flagValues(args.snap))
+    for (const previewGrid of flagValues(args["preview-grid"])) variants.push({ snap, previewGrid, model: { id: id!, effort: effort as Variant["model"]["effort"] } })
+}
 
 for (const run of byScript.values()) {
   const { maxScore } = JSON.parse(await readFile(join(RUNS, run, "metadata.json"), "utf8")) as { maxScore: number }
@@ -113,7 +127,7 @@ for (const run of byScript.values()) {
     if (r.status === "rejected") console.log(`✗ ${name}: ${r.reason}`)
     else {
       const f = r.value.finished as { marks?: number; confidence?: number } | null
-      console.log(`✓ ${name}: ${f?.marks ?? "?"}/${maxScore} (v1 ${r.value.v1Score}), conf ${f?.confidence ?? "?"}, snapped ${r.value.snaps.snapped}/${r.value.snaps.total}, ${r.value.seconds}s, ${r.value.stopReason}`)
+      console.log(`✓ ${name}: ${f?.marks ?? "?"}/${maxScore} (v1 ${r.value.v1Score}), conf ${f?.confidence ?? "?"}, snapped ${r.value.snaps.snapped}/${r.value.snaps.total}, ${r.value.seconds}s, ${r.value.toolCalls} tool calls, ${JSON.stringify(r.value.usage)}, ${r.value.stopReason}`)
     }
   }
 }

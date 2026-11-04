@@ -221,6 +221,9 @@ importers:
       '@types/node':
         specifier: 26.6.6
         version: 26.6.6
+      libfx:
+        specifier: 0.0.16
+        version: 0.0.16
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -437,6 +440,32 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@libfx/libfx-darwin-arm64@0.0.16':
+    resolution: {integrity: sha512-u4kmCFbVpOE9JdMDCi04c7LeOH6uKIJKpkDUxq1RyhW81Rx4MiI/5XtSXw702WIbxX57R5csOFvOp8uPDwzTEQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@libfx/libfx-darwin-x64@0.0.16':
+    resolution: {integrity: sha512-LsbtrtH+Qnk4hCOw03SvYxNlyBtU+aIGr2CHjsogbNI2lfN4QZLp5eP3l84EFouVAgJzwFrMzJGlUGmyIc/zkw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [darwin]
+
+  '@libfx/libfx-linux-arm64-gnu@0.0.16':
+    resolution: {integrity: sha512-8OeEF5y9mzGcG4eLmCYbaVO5jnVMF9GTdTLpu3ftSixhlt/nvxNjMJl6/+TGzHSQtUewNxR6aM820Hl4NW2PIw==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@libfx/libfx-linux-x64-gnu@0.0.16':
+    resolution: {integrity: sha512-JAz5lUwGTTVqmVDT6p0a2o4m7lOFBPU+i3sYYYw3r+FQUPY+cV0r/AnXY40edA1ICf00EHlH9Okna5gWBr/Zyg==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
 
   '@napi-rs/canvas-android-arm64@1.1.0':
     resolution: {integrity: sha512-mKrSmRyhWK4q699Q1xthbZIZi7JBvLtsRNnOZAeFaLPOFT1yo8y82aRC2nNZbXTGJXU7fVDONgGQPr0vo3kerw==}
@@ -1421,6 +1450,10 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
+  libfx@0.0.16:
+    resolution: {integrity: sha512-qA/b37rsJ8DNJXkg1+iyQCmzBbiXO+2lCXtdZzP6GjVPcStJEb3QkmhXEpOURb+VCfNc7L9gB6TiTXeS3/CPXQ==}
+    engines: {node: ^20.19.0 || >=22.12.0}
+
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
     engines: {node: '>= 12.0.0'}
@@ -2024,6 +2057,18 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@libfx/libfx-darwin-arm64@0.0.16':
+    optional: true
+
+  '@libfx/libfx-darwin-x64@0.0.16':
+    optional: true
+
+  '@libfx/libfx-linux-arm64-gnu@0.0.16':
+    optional: true
+
+  '@libfx/libfx-linux-x64-gnu@0.0.16':
+    optional: true
 
   '@napi-rs/canvas-android-arm64@1.1.0':
     optional: true
@@ -2668,6 +2713,13 @@ snapshots:
   js-tokens@10.0.0: {}
 
   json5@2.2.3: {}
+
+  libfx@0.0.16:
+    optionalDependencies:
+      '@libfx/libfx-darwin-arm64': 0.0.16
+      '@libfx/libfx-darwin-x64': 0.0.16
+      '@libfx/libfx-linux-arm64-gnu': 0.0.16
+      '@libfx/libfx-linux-x64-gnu': 0.0.16
 
   lightningcss-android-arm64@1.33.0:
     optional: true

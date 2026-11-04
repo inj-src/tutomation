@@ -1,0 +1,131 @@
+import { blankSpot, leftSpot, snapToInk, type InkMap } from "./ink"
+import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
+
+const RED = "rgb(214, 28, 28)"
+
+const SNAPPED = new Set<Mark["kind"]>(["underline", "circle", "tick", "cross"])
+
+/** A mark placed in pixels, ready to draw. */
+export interface PlacedMark {
+  mark: Mark
+  /** Where the mark goes: snapped to ink, or the solver's box. */
+  box: Rect
+  snapped: boolean
+  /** Where the text goes, for comment and score. */
+  textBox?: Rect
+}
+
+export interface PlaceOptions {
+  /** Tighten boxes to the student's ink (A/B flag). */
+  snap: boolean
+}
+
+/** Marking rule: whole numbers get two digits (01, 02); fractions stay as they are (0.5, 1.5). */
+export function formatMark(value: number) {
+  const text = String(+value.toFixed(2))
+  return Number.isInteger(value) ? text.padStart(2, "0") : text
+}
+
+export function textOf(mark: Mark) {
+  if (mark.kind !== "score") return mark.text ?? ""
+  const value = Number(mark.text)
+  return Number.isFinite(value) ? formatMark(value) : (mark.text ?? "")
+}
+
+export function fontFor(width: number) {
+  return `bold ${Math.round(Math.max(16, width / 36))}px sans-serif`
+}
+
+/** Turns the solver's grid-unit marks into pixel boxes on the upright page. */
+export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], options: PlaceOptions): PlacedMark[] {
+  const { width, height } = ink
+  // Search distance for snapping: half a grid cell (5 units) of the shorter side.
+  const margin = Math.round(0.05 * Math.min(width, height))
+  ctx.save()
+  ctx.font = fontFor(width)
+  const placed = marks.map((mark): PlacedMark => {
+    const target = toPx(mark.box, width, height)
+    // Marks about a whole part (correct, score) or placed in blank space (comment) are not snapped.
+    const { box, snapped } =
+      options.snap && SNAPPED.has(mark.kind) ? snapToInk(ink, target, margin) : { box: target, snapped: false }
+    if (mark.kind !== "comment" && mark.kind !== "score") return { mark, box, snapped }
+    const text = textOf(mark)
+    const size = { w: Math.ceil(ctx.measureText(text).width) + 8, h: Math.round(width / 36) + 8 }
+    // A part's score goes on its left; a comment moves to blank paper next to its target.
+    const textBox = mark.kind === "score" ? leftSpot(ink, target, size) : blankSpot(ink, box, size)
+    return { mark, box, snapped, textBox }
+  })
+  ctx.restore()
+  return placed
+}
+
+/** Draws placed marks in red pen on a canvas that already holds the upright page. */
+export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
+  const width = ctx.canvas.width
+  const pen = Math.max(2, width / 320)
+  ctx.save()
+  ctx.strokeStyle = RED
+  ctx.fillStyle = RED
+  ctx.lineCap = "round"
+  ctx.lineJoin = "round"
+  ctx.lineWidth = pen
+  ctx.font = fontFor(width)
+  ctx.textBaseline = "middle"
+  ctx.textAlign = "left"
+  for (const { mark, box, textBox } of placed) {
+    const h = box.y2 - box.y1
+    ctx.beginPath()
+    switch (mark.kind) {
+      case "underline": {
+        const y = box.y2 + pen * 1.5
+        ctx.moveTo(box.x1, y)
+        ctx.quadraticCurveTo((box.x1 + box.x2) / 2, y + pen, box.x2, y - pen * 0.5)
+        break
+      }
+      case "circle": {
+        const pad = pen * 3
+        ctx.ellipse((box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2, (box.x2 - box.x1) / 2 + pad, h / 2 + pad, -0.03, 0, Math.PI * 2)
+        break
+      }
+      case "tick": {
+        const s = Math.min(Math.max(h, 18), 40)
+        const x = box.x2 + pen * 2
+        const y = (box.y1 + box.y2) / 2
+        ctx.moveTo(x, y)
+        ctx.lineTo(x + s * 0.3, y + s * 0.35)
+        ctx.lineTo(x + s * 0.8, y - s * 0.45)
+        break
+      }
+      case "correct": {
+        // The whole part is right: one large tick across its middle.
+        const w = box.x2 - box.x1
+        const s = Math.min(Math.max(Math.min(w, h) * 0.6, 48), 180)
+        const x = (box.x1 + box.x2) / 2 - s * 0.4
+        const y = (box.y1 + box.y2) / 2
+        ctx.lineWidth = pen * 1.6
+        ctx.moveTo(x, y)
+        ctx.lineTo(x + s * 0.3, y + s * 0.35)
+        ctx.lineTo(x + s * 0.85, y - s * 0.5)
+        ctx.stroke()
+        ctx.lineWidth = pen
+        continue
+      }
+      case "cross": {
+        const s = Math.min(Math.max(h, 18), 40) * 0.7
+        const x = box.x2 + pen * 2
+        const y = (box.y1 + box.y2) / 2 - s / 2
+        ctx.moveTo(x, y)
+        ctx.lineTo(x + s, y + s)
+        ctx.moveTo(x + s, y)
+        ctx.lineTo(x, y + s)
+        break
+      }
+      case "comment":
+      case "score":
+        if (textBox) ctx.fillText(textOf(mark), textBox.x1 + 4, (textBox.y1 + textBox.y2) / 2)
+        break
+    }
+    ctx.stroke()
+  }
+  ctx.restore()
+}

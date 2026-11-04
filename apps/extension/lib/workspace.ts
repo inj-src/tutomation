@@ -104,6 +104,11 @@ export function createWorkspace(): FxWorkspace {
       return bash.exec(command, { rawScript: true })
     },
     fs: bash.fs,
+    /** Tests: screenshot a region of the Udvash tab, as `scrape` does. */
+    capture: async (rect: { x: number; y: number; width: number; height: number }) => {
+      const { captureRegion, portalTab } = await import("./portal")
+      return Array.from(await captureRegion((await portalTab()).id, rect))
+    },
   }
   return {
     info: { version: 1, root: ROOT, cwd: ROOT, home: ROOT, gitAvailable: false, ephemeral: true },

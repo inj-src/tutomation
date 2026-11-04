@@ -49,6 +49,14 @@ export interface Evaluation {
 
 export type PageKind = "login" | "evaluation" | "other"
 
+/** Where the page is scrolled to and how big the visible area is, in CSS pixels. */
+export interface Viewport {
+  scrollX: number
+  scrollY: number
+  width: number
+  height: number
+}
+
 /** What the teacher reviews before a script is submitted. Images are data URLs. */
 export interface Approval {
   scriptId: string
@@ -87,6 +95,8 @@ export type Request =
   | { type: "release" }
   | { type: "read-evaluation" }
   | { type: "hide-reference" }
+  | { type: "viewport" }
+  | { type: "scroll-to"; y: number }
   | { type: "show-approval"; approval: Approval }
   | { type: "close-approval" }
 
@@ -98,6 +108,8 @@ export interface Replies {
   release: { released: boolean; message: string }
   "read-evaluation": Evaluation
   "hide-reference": null
+  viewport: Viewport
+  "scroll-to": Viewport
   "show-approval": null
   "close-approval": null
 }

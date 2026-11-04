@@ -19,6 +19,7 @@ import {
   type Reply,
   type Request,
   type Running,
+  type Viewport,
 } from "@/lib/messages"
 
 /**
@@ -57,6 +58,14 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
     case "hide-reference":
       hideReference()
       return null
+    case "viewport":
+      return viewport()
+    case "scroll-to":
+      scrollTo({ left: scrollX, top: message.y, behavior: "instant" })
+      // Let the scroll paint before the side panel takes its screenshot.
+      await frame()
+      await frame()
+      return viewport()
     case "show-approval":
       await showApproval(ctx, message.approval)
       return null
@@ -227,6 +236,13 @@ async function readEvaluation(): Promise<Evaluation> {
 }
 
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
+
+const viewport = (): Viewport => ({
+  scrollX,
+  scrollY,
+  width: document.documentElement.clientWidth,
+  height: document.documentElement.clientHeight,
+})
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -265,13 +281,13 @@ async function showReference(): Promise<Rect | null> {
 
   // Hide what could cover it: pinned elements (they move when the screenshot
   // grows the viewport) and anything else overlapping, except its own content.
-  const viewport = (r: DOMRect) => ({ x: r.left + scrollX, y: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY })
+  const inDocument = (r: DOMRect) => ({ x: r.left + scrollX, y: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY })
   for (const el of document.body.querySelectorAll<HTMLElement>("*")) {
     if (parts.some((p) => p.contains(el) || el.contains(p))) continue
     const style = getComputedStyle(el)
     if (style.visibility === "hidden" || style.display === "none") continue
     const pinned = style.position === "fixed" || style.position === "sticky"
-    const r = viewport(el.getBoundingClientRect())
+    const r = inDocument(el.getBoundingClientRect())
     const overlaps = r.x < rect.x + rect.width && r.right > rect.x && r.y < rect.y + rect.height && r.bottom > rect.y && r.right > r.x && r.bottom > r.y
     if (!pinned && !overlaps) continue
     shownReference.hidden.push({ el, visibility: el.style.visibility })

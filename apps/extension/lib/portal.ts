@@ -42,24 +42,46 @@ export function goTo(tabId: number, url: string, timeoutMs = 30_000) {
   })
 }
 
+/** Chrome allows about two `captureVisibleTab` calls per second. */
+const CAPTURE_GAP_MS = 600
+
 /**
- * Screenshots a region of the page in document pixels, including parts below
- * the fold, through the Chrome debugger (Chrome shows a "debugging" bar while
- * attached, for about a second).
+ * Screenshots a region of the page (document pixels), including parts below
+ * the fold: scrolls it into view one screen at a time, takes ordinary
+ * screenshots of the visible tab and stitches them. Uses no debugger, so
+ * Chrome shows no "being debugged" bar; the page scrolls briefly instead.
+ * The tab must be the visible tab of its window, so it is brought to front.
  */
 export async function captureRegion(tabId: number, rect: Rect): Promise<Uint8Array> {
-  const target = { tabId }
-  await browser.debugger.attach(target, "1.3")
+  const tab = await browser.tabs.update(tabId, { active: true })
+  if (!tab?.windowId) throw new Error("Could not show the Udvash tab to photograph it.")
+  const width = Math.ceil(rect.width)
+  const height = Math.ceil(rect.height)
+  const out = new OffscreenCanvas(width, height)
+  const ctx = out.getContext("2d")!
+  const start = await ask(tabId, { type: "viewport" })
+  let lastShot = 0
   try {
-    const { data } = (await browser.debugger.sendCommand(target, "Page.captureScreenshot", {
-      format: "png",
-      captureBeyondViewport: true,
-      clip: { x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.ceil(rect.width), height: Math.ceil(rect.height), scale: 1 },
-    })) as { data: string }
-    return Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+    for (let y = rect.y; y < rect.y + height; ) {
+      const view = await ask(tabId, { type: "scroll-to", y })
+      const wait = CAPTURE_GAP_MS - (Date.now() - lastShot)
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      const shot = await createImageBitmap(await (await fetch(await browser.tabs.captureVisibleTab(tab.windowId, { format: "png" }))).blob())
+      lastShot = Date.now()
+      // Screenshots are in device pixels; the page speaks CSS pixels.
+      const scale = shot.height / view.height
+      // The part of the region this screen shows (the page may stop scrolling before `y`).
+      const top = Math.max(y, view.scrollY)
+      const bottom = Math.min(rect.y + height, view.scrollY + view.height)
+      if (bottom <= top) break
+      ctx.drawImage(shot, (rect.x - view.scrollX) * scale, (top - view.scrollY) * scale, width * scale, (bottom - top) * scale, 0, top - rect.y, width, bottom - top)
+      shot.close()
+      y = bottom
+    }
   } finally {
-    await browser.debugger.detach(target).catch(() => {})
+    await ask(tabId, { type: "scroll-to", y: start.scrollY }).catch(() => {})
   }
+  return new Uint8Array(await (await out.convertToBlob({ type: "image/png" })).arrayBuffer())
 }
 
 export async function download(url: string) {

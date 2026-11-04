@@ -194,3 +194,14 @@ docs/                design.md, site.md
 6. `solve` with the headless solver and the prototype's annotate code.
 7. Approval dialog and `submit`; the first real submission is done by the
    user.
+
+## Screenshots without the debugger
+
+`scrape` photographs the question and sample answer by scrolling them into
+view one screen at a time, taking `chrome.tabs.captureVisibleTab` shots
+(about two per second, Chrome's limit) and stitching them; pinned and
+overlapping page elements are hidden first and the teacher's scroll position
+is restored. This replaced a Chrome-debugger screenshot, which showed a
+"being debugged" bar. `captureVisibleTab` accepts no per-site permission, so
+the manifest has `<all_urls>`; content scripts still run only on the portal.
+The Udvash tab must be the visible tab during `scrape`; it is brought to front.

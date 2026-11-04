@@ -14,8 +14,7 @@ export default defineConfig({
   manifest: {
     name: "Tutomation",
     description: "Agent-first assistant for Udvash script evaluation",
-    // debugger: full-height screenshot of the question and sample answer (Page.captureScreenshot).
-    permissions: ["sidePanel", "tabs", "storage", "debugger"],
+    permissions: ["sidePanel", "tabs", "storage"],
     host_permissions: [
       "https://teacher.udvash-unmesh.com/*",
       "https://ums-public-saq.s3-ap-southeast-1.amazonaws.com/*",
@@ -23,6 +22,10 @@ export default defineConfig({
       // The fx terminal and the solver talk to ChatGPT (Codex) directly from the extension.
       "https://chatgpt.com/*",
       "https://auth.openai.com/*",
+      // Only for chrome.tabs.captureVisibleTab (scrape's screenshot of the question and
+      // sample answer): Chrome accepts no per-site permission for screenshots. Content
+      // scripts still run only on the Udvash portal.
+      "<all_urls>",
     ],
     // fx runs as WebAssembly in the side panel.
     content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },

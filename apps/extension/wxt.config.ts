@@ -14,7 +14,8 @@ export default defineConfig({
   manifest: {
     name: "Tutomation",
     description: "Agent-first assistant for Udvash script evaluation",
-    permissions: ["sidePanel", "tabs", "storage"],
+    // debugger: full-height screenshot of the question and sample answer (Page.captureScreenshot).
+    permissions: ["sidePanel", "tabs", "storage", "debugger"],
     host_permissions: [
       "https://teacher.udvash-unmesh.com/*",
       "https://ums-public-saq.s3-ap-southeast-1.amazonaws.com/*",

@@ -1,6 +1,8 @@
 import { Bash, defineCommand } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
+import { navigateCommand, releaseCommand, scrapeCommand, skipCommand } from "./commands"
+
 const ROOT = "/tutomation"
 const PORTAL = "https://teacher.udvash-unmesh.com/"
 
@@ -19,14 +21,31 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 | command | does |
 |---|---|
 | \`status\` | which page the teacher's active tab is on |
+| \`navigate\` | numbered list of categories with pending scripts |
+| \`navigate <c>\` | numbered questions of category \`c\` |
+| \`navigate <c> <q>\` | opens the next script of question \`q\` in the teacher's tab |
+| \`scrape\` | saves the open script's question/sample answer and pages under \`/run/<id>/\` |
+| \`release\` | abandons whatever script is running on the account (the portal's own switch) |
+| \`skip "<reason>"\` | abandons the open script and remembers it as skipped |
 
-More commands (\`navigate\`, \`scrape\`, \`solve\`, \`submit\`, \`release\`, \`skip\`, \`log\`)
-are being added.
+Coming next: \`solve\`, \`submit\`, \`log\`.
+
+## Loop
+
+1. \`navigate\` → pick a category → pick a question → \`navigate <c> <q>\`.
+2. \`scrape\`.
+3. (\`solve\`, then \`submit\`, once they exist.)
+4. Repeat with the same question while it has pending scripts.
 
 ## Rules
 
 - Udvash allows one running script per account. Never try to get around it.
 - The teacher logs in. If the tab is on the login page, stop and ask them to.
+- Only SAQ categories are supported for now.
+- Never open a script while a different one is running; \`navigate\` refuses. Use
+  \`release\` only when that script should really be abandoned.
+- If a script was skipped and the portal hands it back, move to another question.
+- You only see image paths, never images. Do not try to read the images.
 - When anything is unexpected, stop, explain in one or two sentences, and wait.
 `
 
@@ -64,8 +83,10 @@ export function createWorkspace(): FxWorkspace {
     cwd: ROOT,
     env: { HOME: ROOT },
     files: { [`${ROOT}/AGENTS.md`]: AGENTS_MD },
-    customCommands: [statusCommand],
+    customCommands: [statusCommand, navigateCommand, scrapeCommand, releaseCommand, skipCommand],
   })
+  // For end-to-end tests: run a workspace command without the model, from the side panel's console.
+  ;(globalThis as { tutomation?: unknown }).tutomation = { exec: (command: string) => bash.exec(command, { rawScript: true }), fs: bash.fs }
   return {
     info: { version: 1, root: ROOT, cwd: ROOT, home: ROOT, gitAvailable: false, ephemeral: true },
     // Commands only reach this in-memory workspace and the extension's own site actions.

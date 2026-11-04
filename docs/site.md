@@ -91,3 +91,15 @@ A captured redirect URL used `redirectMsg=Error! No running script found. Displa
 ## Login detection
 
 A login page is detected by URL path matching `/Teacher/Account/Login` (case-insensitive) **or** the presence of `#Username` / `input[name="Username"]`. **Observed in old code.**
+
+## Live findings (2026-11-04)
+
+Observed on the live portal while building `navigate`/`scrape`/`release`:
+
+- **Release.** The portal's own "switch without completing existing scripts?" path is `POST /Teacher/SaqEvaluation/RemoveCurrentRunningOnlineWrittenExamEvaluation` (XHR, no body, replies `{isSuccess, messasge}`). It clears whatever script is running; `release` uses it, then re-checks.
+- **Exit button** is `#questionEvaluationExitBtn`: it sets `FormSubmitText=Exit` and submits the form; the portal then shows the category details page.
+- **Question and sample answer** are HTML text in the legacy SutonnyMJ (Bijoy ASCII) font encoding, so the raw text is not Bangla Unicode. `scrape` therefore captures them as a full-height image (`#SampleAns`'s `<thead>` plus `#toggleCE`, shown). Some sample answers lack figures the author had (e.g. chemical structures): the page has no `<img>` for them.
+- **Student image** is `[data-url]` on `#questionImage` (`.sliderImage`), drawn into a Toast UI image editor canvas. The form pre-fills `ImageWidth`/`ImageHeight` with the image's size (800×302 seen) and `ImageSize` (KB, e.g. `39.90`).
+- **Submit** (`#newSubmit`, "Submit & Next") exports each edited canvas with `toDataURL({ format: "jpeg", quality: 1 })` into the annotation field, and refuses without at least one annotation ("Please put a single annotate in this answer").
+- **`EvaluationTime` in the page code is a minimum wait, in seconds.** `countdown()` starts at `EvaluationTime` (5), keeps Submit disabled until it passes 0, then enables it; nothing in the page expires the script. Whether the *server* rejects late submits (the reported 5-minute behaviour) is not visible in the page and is unverified.
+- The details page's Start button first POSTs the running check; if a script is running it asks to switch (the release call above), otherwise it loads `ExamSaqQuestionDisplay` with the button's `data-*` values.

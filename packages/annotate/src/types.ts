@@ -44,6 +44,8 @@ export interface Ctx2D {
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
   ellipse(x: number, y: number, rx: number, ry: number, rotation: number, start: number, end: number): void
   stroke(): void
+  fill(): void
+  closePath(): void
   fillRect(x: number, y: number, w: number, h: number): void
   fillText(text: string, x: number, y: number): void
   measureText(text: string): { width: number }

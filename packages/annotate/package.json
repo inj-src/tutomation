@@ -19,5 +19,8 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.0"
+  },
+  "dependencies": {
+    "perfect-freehand": "1.2.3"
   }
 }

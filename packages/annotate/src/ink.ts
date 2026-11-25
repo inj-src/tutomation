@@ -147,30 +147,68 @@ export function acceptSnap(target: Rect, snapped: Rect, margin: number): boolean
   return Math.hypot(a.x - b.x, a.y - b.y) <= margin
 }
 
+/** Area of `box` that overlaps marks already placed. */
+export function overlapArea(box: Rect, taken: readonly Rect[]) {
+  let area = 0
+  for (const t of taken) {
+    const w = Math.min(box.x2, t.x2) - Math.max(box.x1, t.x1)
+    const h = Math.min(box.y2, t.y2) - Math.max(box.y1, t.y1)
+    if (w > 0 && h > 0) area += w * h
+  }
+  return area
+}
+
+/** Cost weights: red marks are avoided even more firmly than the student's writing. */
+const INK_COST = 10
+const TAKEN_COST = 30
+
 /**
- * Finds a spot for a `size` box (a comment's text) near `target` that covers
- * as little ink as possible, preferring the right, then left, above, below.
+ * Finds blank paper for a comment of `size` near `target`: the ring of spots
+ * right around it first, then anywhere within a window around it. Covering the
+ * student's ink or an earlier red mark costs far more than distance, so a
+ * slightly farther clean spot wins. Returns the spot and its cost.
  */
-export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: number }, gap = 6): Rect {
+export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): { box: Rect; cost: number } {
   const cy = Math.round((target.y1 + target.y2) / 2 - size.h / 2)
   const cx = Math.round((target.x1 + target.x2) / 2 - size.w / 2)
   const candidates: Rect[] = []
+  const at = (x: number, y: number) => candidates.push({ x1: Math.round(x), y1: Math.round(y), x2: Math.round(x) + size.w, y2: Math.round(y) + size.h })
   for (let shift = 0; shift <= 3; shift++) {
     const dy = shift * size.h
     for (const y of [cy, cy - dy, cy + dy]) {
-      candidates.push({ x1: target.x2 + gap, y1: y, x2: target.x2 + gap + size.w, y2: y + size.h })
-      candidates.push({ x1: target.x1 - gap - size.w, y1: y, x2: target.x1 - gap, y2: y + size.h })
+      at(target.x2 + gap, y)
+      at(target.x1 - gap - size.w, y)
     }
     for (const x of [cx, cx - shift * size.w * 0.5, cx + shift * size.w * 0.5]) {
-      candidates.push({ x1: x, y1: target.y1 - gap - size.h, x2: x + size.w, y2: target.y1 - gap })
-      candidates.push({ x1: x, y1: target.y2 + gap, x2: x + size.w, y2: target.y2 + gap + size.h })
+      at(x, target.y1 - gap - size.h)
+      at(x, target.y2 + gap)
     }
   }
+  // Wider: a grid of spots within about a third of the page around the target.
+  const sx = Math.max(8, Math.round(size.w / 4))
+  const sy = Math.max(8, Math.round(size.h / 3))
+  for (let y = target.y1 - ink.height * 0.2 - size.h; y <= target.y2 + ink.height * 0.2; y += sy) {
+    for (let x = target.x1 - ink.width * 0.3 - size.w; x <= target.x2 + ink.width * 0.3; x += sx) at(x, y)
+  }
   const inside = candidates.filter((c) => c.x1 >= 0 && c.y1 >= 0 && c.x2 <= ink.width && c.y2 <= ink.height)
-  if (!inside.length) return clip({ x1: target.x2 + gap, y1: cy, x2: target.x2 + gap + size.w, y2: cy + size.h }, ink.width, ink.height)
-  // Ink covered dominates; distance only breaks near-ties, so a slightly farther clean spot wins.
-  const cost = (c: Rect) => inkIn(ink, c) * 10 + Math.hypot((c.x1 + c.x2) / 2 - (target.x1 + target.x2) / 2, (c.y1 + c.y2) / 2 - (target.y1 + target.y2) / 2)
-  return inside.reduce((best, c) => (cost(c) < cost(best) ? c : best))
+  const cost = (c: Rect) =>
+    inkIn(ink, c) * INK_COST +
+    overlapArea(c, taken) * TAKEN_COST +
+    Math.hypot((c.x1 + c.x2) / 2 - (target.x1 + target.x2) / 2, (c.y1 + c.y2) / 2 - (target.y1 + target.y2) / 2)
+  if (!inside.length) {
+    const box = clip({ x1: target.x2 + gap, y1: cy, x2: target.x2 + gap + size.w, y2: cy + size.h }, ink.width, ink.height)
+    return { box, cost: cost(box) }
+  }
+  let best = inside[0]!
+  let bestCost = cost(best)
+  for (const c of inside) {
+    const k = cost(c)
+    if (k < bestCost) {
+      best = c
+      bestCost = k
+    }
+  }
+  return { box: best, cost: bestCost }
 }
 
 /**
@@ -178,7 +216,7 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
  * moving down the part if that spot has writing, and falling back to the
  * page's left edge when the part starts at the margin.
  */
-export function leftSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, gap = 6): Rect {
+export function leftSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): Rect {
   const candidates: Rect[] = []
   for (let y = part.y1; y <= Math.max(part.y1, part.y2 - size.h); y += Math.max(4, Math.round(size.h / 2))) {
     for (const x1 of [part.x1 - gap - size.w, 4]) {
@@ -187,7 +225,7 @@ export function leftSpot(ink: InkMap, part: Rect, size: { w: number; h: number }
   }
   if (!candidates.length) return clip({ x1: 4, y1: part.y1, x2: 4 + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
   // Ink covered dominates; then the higher spot, nearer the part's first line, wins.
-  const cost = (c: Rect) => inkIn(ink, c) * 10 + (c.y1 - part.y1) * 0.5 + (part.x1 - c.x2) * 0.05
+  const cost = (c: Rect) => inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + (c.y1 - part.y1) * 0.5 + (part.x1 - c.x2) * 0.05
   return candidates.reduce((best, c) => (cost(c) < cost(best) ? c : best))
 }
 

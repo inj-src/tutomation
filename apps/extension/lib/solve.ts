@@ -1,15 +1,23 @@
-import { createSolver, DEFAULT_SOLVER_OPTIONS, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
+import { createSolver, DEFAULT_SOLVER_OPTIONS, solverModelName, solverProvider, type Canvas, type Platform, type SolverModel, type SolverResult } from "@repo/annotate"
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
 
 /**
- * The solver: the stronger model. Effort low: on test scripts high reasoning
- * gave the same grades and the time goes on round trips, not thinking
- * (2026-11-04; `gpt-6-luna` was not reliable enough to grade).
+ * The solver: the stronger model. Trying Gemini 4 Hydrogen (high) through the
+ * local CLI proxy (2026-11-25). Before: `gpt-6.1-sol` at low effort on the
+ * ChatGPT plan, `{ via: "codex", id: "gpt-6.1-sol", effort: "low" }`.
  */
-const SOLVER_MODEL = { id: "gpt-6.1-sol", effort: "low" as const }
+const SOLVER_MODEL: SolverModel = { via: "cliproxy", id: "gemini-4-hydrogen", effort: "high" }
+
+/** The CLI proxy's client key, from `WXT_CLIPROXY_API_KEY` in apps/extension/.env.local (not committed). */
+function cliproxyKey() {
+  const key = import.meta.env.WXT_CLIPROXY_API_KEY as string | undefined
+  if (!key) throw new Error("The solver runs through the CLI proxy, but WXT_CLIPROXY_API_KEY is not set in apps/extension/.env.local.")
+  return key
+}
+
 /** libfx takes at most 8 images per prompt: the reference plus up to 7 pages. */
 const MAX_PAGES = 7
 
@@ -57,15 +65,12 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const agent = createFxAgent({
     name: "solver",
-    provider: "codex",
-    credentials: () => freshCredentials(),
-    onCredentials: (credentials) => saveCredentials(credentials),
-    model: SOLVER_MODEL,
+    ...solverProvider(SOLVER_MODEL, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
   })
   const started = Date.now()
-  const label = `solving ${input.scriptId}`
+  const label = `solving ${input.scriptId} (${solverModelName(SOLVER_MODEL)})`
   activity.set(`${label}: reading`)
   try {
     const turn = agent.session().prompt(

@@ -12,7 +12,9 @@ import { parseArgs } from "node:util"
 import { createCanvas, loadImage } from "@napi-rs/canvas"
 import { createFxAgent } from "libfx/node"
 
+import { parseSolverModel, solverModelName, solverProvider, type SolverModel } from "../src/models"
 import { createSolver, type Canvas, type Platform, type SolverOptions } from "../src/solver"
+import { cliproxyKey } from "./cliproxy-auth"
 import { loadCodexCredentials, saveCodexCredentials } from "./codex-auth"
 
 const RUNS = resolve(import.meta.dirname, "../../../runs")
@@ -22,14 +24,14 @@ const { values: args } = parseArgs({
     snap: { type: "string", default: "on,off" },
     "preview-grid": { type: "string", default: "on,off" },
     only: { type: "string" },
-    // Comma-separated model:effort pairs to compare, e.g. gpt-6.1-sol:high,gpt-6-luna:low
+    // Comma-separated models to compare, e.g. gpt-6.1-sol:low,cliproxy/gemini-4-hydrogen:high
     models: { type: "string", default: "gpt-6.1-sol:low" },
   },
 })
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
-type Variant = SolverOptions & { model: { id: string; effort: "low" | "medium" | "high" } }
-const variantName = (v: Variant) => `${v.model.id}-${v.model.effort}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}`
+type Variant = SolverOptions & { model: SolverModel }
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -50,10 +52,7 @@ async function solve(run: string, maxScore: number, variant: Variant) {
   const agent = createFxAgent({
     // Variants run side by side in one process; libfx needs a distinct name per configuration.
     name: `${variantName(variant)}.${run}`.slice(0, 64),
-    provider: "codex",
-    credentials: loadCodexCredentials,
-    onCredentials: saveCodexCredentials,
-    model: variant.model,
+    ...solverProvider(variant.model, { codex: { credentials: loadCodexCredentials, onCredentials: saveCodexCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
   })
@@ -113,10 +112,9 @@ for (const run of (await readdir(RUNS)).sort()) {
 }
 
 const variants: Variant[] = []
-for (const pair of args.models.split(",")) {
-  const [id, effort = "high"] = pair.trim().split(":")
-  for (const snap of flagValues(args.snap))
-    for (const previewGrid of flagValues(args["preview-grid"])) variants.push({ snap, previewGrid, model: { id: id!, effort: effort as Variant["model"]["effort"] } })
+for (const spec of args.models.split(",")) {
+  const model = parseSolverModel(spec)
+  for (const snap of flagValues(args.snap)) for (const previewGrid of flagValues(args["preview-grid"])) variants.push({ snap, previewGrid, model })
 }
 
 for (const run of byScript.values()) {

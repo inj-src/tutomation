@@ -15,7 +15,7 @@ session. There is no server, no Playwright, and no local vision model.
 Side panel                           Udvash tab (content script)
 ┌───────────────────────────┐        ┌─────────────────────────────┐
 │ fx terminal (fx-term.wasm) │  msgs  │ site actions (navigate,     │
-│  driver: gpt-6-luna        │◀──────▶│  scrape, release, skip,     │
+│  driver: gpt-6.2-sol       │◀──────▶│  scrape, release, skip,     │
 │  just-bash workspace with  │        │  submit POST)               │
 │  custom commands           │        │ approval dialog (shadcn in  │
 │ solver: createFxAgent      │        │  createShadowRootUi)        │

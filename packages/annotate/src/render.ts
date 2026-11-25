@@ -39,15 +39,28 @@ export function textOf(mark: Mark) {
   return Number.isFinite(value) ? formatMark(value) : (mark.text ?? "")
 }
 
-const fontSize = (width: number) => Math.round(Math.max(16, width / 36))
-const lineHeight = (width: number) => Math.round(fontSize(width) * 1.3)
+/**
+ * How big red ink is drawn on this page, as a multiple of its size on an
+ * 800-px-wide page. Pages are shown at the width of their frame, so marks scale
+ * with the width; a short strip (a line or two of writing) has little blank
+ * paper, so its marks are drawn up to a quarter smaller still.
+ */
+export function inkScale(width: number, height: number) {
+  const short = Math.min(1, Math.max(0.75, height / width / 0.4))
+  return (width / 800) * short
+}
+
+const fontSize = (k: number) => Math.max(8, Math.round(22 * k))
+const lineHeight = (k: number) => Math.round(fontSize(k) * 1.3)
+/** Space between a text box's edge and its text. */
+const textPad = (k: number) => Math.max(2, Math.round(4 * k))
 
 /**
  * Latin text and digits use the first family; Bangla falls through to a
  * Bengali font; superscript charges and the like (⁺ ⁻ ²) to Segoe UI or DejaVu.
  */
-export function fontFor(width: number) {
-  return `bold ${fontSize(width)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, "Segoe UI", "DejaVu Sans", sans-serif`
+export function fontFor(k: number) {
+  return `bold ${fontSize(k)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, "Segoe UI", "DejaVu Sans", sans-serif`
 }
 
 /** Comments wider than this share of the page wrap onto more lines. */
@@ -71,7 +84,7 @@ export function wrapText(ctx: Pick<Ctx2D, "measureText">, text: string, max: num
 /** Comment wrap widths tried, as shares of the page width: the one that finds the cleanest spot wins. */
 const COMMENT_WIDTHS = [COMMENT_MAX_WIDTH, 0.28, 0.55]
 
-const penWidth = (width: number) => Math.max(2, width / 320)
+const penWidth = (k: number) => Math.max(1, 2.5 * k)
 
 /** Shifts strokes minimally so they stay inside the page bounds (no clipped ticks/ovals at edges). */
 function clampStrokes(strokes: Stroke[], width: number, height: number, pad: number): Stroke[] {
@@ -88,7 +101,8 @@ function clampStrokes(strokes: Stroke[], width: number, height: number, pad: num
 }
 
 /** The pen strokes for a non-text mark, in pixels. Seeded from its box, so the same marks draw the same way. */
-function strokesFor(mark: Mark, box: Rect, pen: number, width: number, height: number): Stroke[] {
+function strokesFor(mark: Mark, box: Rect, k: number, width: number, height: number): Stroke[] {
+  const pen = penWidth(k)
   const rand = seeded(seedOf(box, mark.kind.length))
   const w = box.x2 - box.x1
   const h = box.y2 - box.y1
@@ -109,16 +123,16 @@ function strokesFor(mark: Mark, box: Rect, pen: number, width: number, height: n
       break
     }
     case "tick":
-      raw = tickStrokes(Math.min(Math.max(h * 1.1, 22), 46), { left: box.x2 + pen * 2, cy }, rand)
+      raw = tickStrokes(Math.min(Math.max(h * 1.1, 22 * k), 46 * k), { left: box.x2 + pen * 2, cy }, rand)
       break
     case "correct": {
       // The whole part is right: one large tick across its middle.
-      const size = Math.min(Math.max(Math.min(w, h) * 0.55, 44), 160)
+      const size = Math.min(Math.max(Math.min(w, h) * 0.55, 44 * k), 160 * k)
       raw = tickStrokes(size, { cx: (box.x1 + box.x2) / 2, cy }, rand)
       break
     }
     case "cross":
-      raw = crossStrokes(Math.min(Math.max(h, 18), 40) * 0.75, box.x2 + pen * 2, cy, rand)
+      raw = crossStrokes(Math.min(Math.max(h, 18 * k), 40 * k) * 0.75, box.x2 + pen * 2, cy, rand)
       break
     default:
       return []
@@ -163,7 +177,9 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   const { width, height } = ink
   // Search distance for snapping: half a grid cell (5 units) of the shorter side.
   const margin = Math.round(0.05 * Math.min(width, height))
-  const pen = penWidth(width)
+  const k = inkScale(width, height)
+  const pen = penWidth(k)
+  const gap = Math.max(3, Math.round(7 * k))
   const placed = marks.map((mark): PlacedMark => {
     const target = toPx(mark.box, width, height)
     // Marks about a whole part (correct, score) or placed in blank space (comment) are not snapped.
@@ -180,22 +196,24 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   // Strokes tied to a word or part first; then ticks and crosses, which may step aside.
   const movable = (p: PlacedMark) => p.mark.kind === "tick" || p.mark.kind === "cross"
   for (const p of [...placed.filter((p) => !movable(p)), ...placed.filter(movable)]) {
-    let strokes = strokesFor(p.mark, p.box, pen, width, height)
+    let strokes = strokesFor(p.mark, p.box, k, width, height)
     if (!strokes.length) continue
     if (movable(p)) strokes = clampStrokes(stepAside(strokes, taken), width, height, Math.ceil(pen * 2))
     p.strokes = strokes
     take(strokes)
   }
   ctx.save()
-  ctx.font = fontFor(width)
+  ctx.font = fontFor(k)
   const measure = (lines: string[]) => ({
-    w: Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + 8,
-    h: lines.length * lineHeight(width) + 8,
+    w: Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + textPad(k) * 2,
+    h: lines.length * lineHeight(k) + textPad(k) * 2,
   })
-  // A part's score goes on its left.
-  for (const p of placed.filter((p) => p.mark.kind === "score")) {
+  // A part's score goes on its left, or under it; never level with another part.
+  const scores = placed.filter((p) => p.mark.kind === "score")
+  for (const p of scores) {
     p.lines = [textOf(p.mark)]
-    p.textBox = scoreSpot(ink, p.box, measure(p.lines), taken)
+    const others = scores.filter((o) => o !== p).map((o) => o.box)
+    p.textBox = scoreSpot(ink, p.box, measure(p.lines), taken, gap, others)
     p.textInk = inkIn(ink, p.textBox)
     taken.push(p.textBox)
   }
@@ -205,7 +223,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     let best: { lines: string[]; spot: { box: Rect; cost: number } } | null = null
     for (const share of COMMENT_WIDTHS) {
       const lines = wrapText(ctx, text, width * share)
-      const spot = blankSpot(ink, p.box, measure(lines), taken)
+      const spot = blankSpot(ink, p.box, measure(lines), taken, gap)
       if (!best || spot.cost < best.spot.cost) best = { lines, spot }
     }
     p.lines = best!.lines
@@ -219,18 +237,19 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
 
 /** Draws placed marks in red pen on a canvas that already holds the upright page. */
 export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
-  const width = ctx.canvas.width
-  const pen = penWidth(width)
+  const k = inkScale(ctx.canvas.width, ctx.canvas.height)
+  const pen = penWidth(k)
+  const pad = textPad(k)
   ctx.save()
   ctx.fillStyle = RED
-  ctx.font = fontFor(width)
+  ctx.font = fontFor(k)
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
-  const step = lineHeight(width)
+  const step = lineHeight(k)
   for (const { mark, strokes, textBox, lines } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
     if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" ? 1.45 : 1.05))
-    if (textBox) (lines ?? [textOf(mark)]).forEach((line, i) => ctx.fillText(line, textBox.x1 + 4, textBox.y1 + 4 + step * (i + 0.5)))
+    if (textBox) (lines ?? [textOf(mark)]).forEach((line, i) => ctx.fillText(line, textBox.x1 + pad, textBox.y1 + pad + step * (i + 0.5)))
   }
   ctx.restore()
 }

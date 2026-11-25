@@ -198,8 +198,9 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
   const inside = candidates.filter((c) => c.x1 >= pad && c.y1 >= pad && c.x2 <= ink.width - pad && c.y2 <= ink.height - pad)
   const cost = (c: Rect) => {
     const dist = Math.hypot((c.x1 + c.x2) / 2 - (target.x1 + target.x2) / 2, (c.y1 + c.y2) / 2 - (target.y1 + target.y2) / 2)
-    // Extra drag past 80 px so comments stay visually attached to their line instead of jumping across sections.
-    const drift = dist > 80 ? (dist - 80) * 1.2 : 0
+    // Extra drag past a tenth of the page width, so comments stay visually attached to their line instead of jumping across sections.
+    const near = ink.width / 10
+    const drift = dist > near ? (dist - near) * 1.2 : 0
     return inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + dist + drift
   }
   if (!inside.length) {
@@ -227,8 +228,17 @@ const CROWD_COST = 2
  * its last line, else beside a lower line. Above the part is the last resort,
  * since a number there reads as the previous part's. Clear paper around the
  * number counts as well as under it, so open space wins over a tight gap.
+ * A spot level with another graded part (`others`) would read as that part's
+ * score, so it costs as much as writing over half the number.
  */
-export function scoreSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): Rect {
+export function scoreSpot(
+  ink: InkMap,
+  part: Rect,
+  size: { w: number; h: number },
+  taken: readonly Rect[] = [],
+  gap = 6,
+  others: readonly Rect[] = [],
+): Rect {
   const pad = 4
   // `inLine`: the spot starts a line of its own (under or above the part), so writing
   // to its right is another line's and counts as crowding. Beside the part, the paper
@@ -253,7 +263,9 @@ export function scoreSpot(ink: InkMap, part: Rect, size: { w: number; h: number 
   const cost = ({ box: c, bias, inLine }: (typeof options)[number]) => {
     const reach = inLine ? size.w * 2 : Math.max(gap / 2, part.x1 - c.x2 - gap / 2)
     const around = clip({ x1: c.x1 - gap / 2, y1: c.y1 - size.h / 2, x2: c.x2 + reach, y2: c.y2 + size.h / 2 }, ink.width, ink.height)
-    return inkIn(ink, c) * INK_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + bias
+    const cy = (c.y1 + c.y2) / 2
+    const misleading = others.some((o) => cy >= o.y1 && cy <= o.y2) ? size.w * size.h * INK_COST * 0.5 : 0
+    return inkIn(ink, c) * INK_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + misleading + bias
   }
   return options.reduce((best, o) => (cost(o) < cost(best) ? o : best)).box
 }

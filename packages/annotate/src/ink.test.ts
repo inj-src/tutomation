@@ -65,3 +65,18 @@ describe("snapping", () => {
     expect(box.x2).toBeLessThan(212)
   })
 })
+
+describe("score beside the right part", () => {
+  it("does not put a part's score level with the next part", () => {
+    // Part (a) starts at the left edge, so there is no room beside it; part (b) is right under it.
+    const ink = page(400, 200, [
+      { x1: 6, y1: 40, x2: 380, y2: 60 },
+      { x1: 6, y1: 75, x2: 30, y2: 95 },
+    ])
+    const a = { x1: 4, y1: 38, x2: 385, y2: 62 }
+    const b = { x1: 4, y1: 73, x2: 40, y2: 97 }
+    const box = scoreSpot(ink, a, { w: 30, h: 20 }, [], 6, [b])
+    const cy = (box.y1 + box.y2) / 2
+    expect(cy < b.y1 || cy > b.y2).toBe(true)
+  })
+})

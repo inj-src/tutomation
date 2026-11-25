@@ -91,3 +91,14 @@ describe("ticks and crosses", () => {
     expect(overlapArea(tick, [oval]) / area).toBeLessThan(0.2)
   })
 })
+
+describe("scale", () => {
+  it("writes smaller on a small page than on a full-width one", () => {
+    const heightOf = (w: number, h: number) => {
+      const ink = inkMap({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) })
+      const [p] = placeMarks(mockCtx(w, h), ink, [{ kind: "score", text: "1", box: { x1: 20, y1: 20, x2: 80, y2: 60 } }], { snap: false })
+      return p!.textBox!.y2 - p!.textBox!.y1
+    }
+    expect(heightOf(457, 131)).toBeLessThan(heightOf(800, 600) * 0.6)
+  })
+})

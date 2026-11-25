@@ -36,10 +36,11 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 - Put a score on each graded part.
 - A fully correct part gets one large \`correct\` tick, not a scatter of small ticks.
 - Every part that loses marks is marked on the student's own writing: underline or cross the lines that are wrong or not enough, circle the wrong word or formula. A comment alone in blank space is not enough; attach it to those lines.
+- A part the student did not answer at all (left blank, or only its label such as "b)") gets just its score, 00, beside the label or where the part would be. No comment, cross or other mark: there is no writing to correct.
 
 # Comments
 - Write comments in the language the student answered in. A Bangla answer gets Bangla comments in Bengali script (Unicode); an English answer gets English comments. Keep formulas, symbols and technical terms as the student wrote them (H₂, N, O, F, H-bond).
-- Go through the sample answer's mark distribution point by point. Every point the student loses marks on gets its own comment, so the marks lost are fully explained by the comments:
+- Go through the sample answer's mark distribution point by point. Every point the student loses marks on in a part they answered gets its own comment, so the marks lost are fully explained by the comments:
   - Missing point: name exactly what the sample answer expects that is not there, taken from the sample answer itself: "ZnCl₂ ও পাতিত পানির কাই উল্লেখ নেই", "অ্যানোড ও ক্যাথোড বিক্রিয়া লেখা হয়নি", "unit of g (m/s²) missing". Box = the lines where it should have been (the end of that part).
   - Wrong statement: circle the exact wrong word, number or formula, and say what it should be: "ড্যানিয়েল সেল নয়, গ্যালভানিক কোষ", "সূত্রে v² হবে, v নয়". Box = that word.
   - Incomplete statement: underline the line, and say what it lacks: "সক্রিয়তা অনুযায়ী সাজানো উল্লেখ নেই".

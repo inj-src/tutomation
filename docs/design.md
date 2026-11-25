@@ -143,7 +143,12 @@ The solver usually annotates every page and finishes in one reply.
   beside its first line, else in the free space just under its last line, else
   beside a lower line; above the part only as a last resort. A spot squeezed
   between lines, or with another answer's writing beside it, loses to open
-  paper.
+  paper. A spot level with another graded part is avoided, since it would read
+  as that part's score.
+- **Size.** Text, pen width and tick, cross and oval sizes scale with the page:
+  sized for an 800-px-wide page and scaled by width (pages are shown at the
+  width of their frame). A short strip of a line or two is drawn up to a quarter
+  smaller, since it has little blank paper.
 
 ### A/B flags
 
@@ -163,6 +168,8 @@ Carried over from v1, to be refined later:
   attached to the student's own lines, and wrapped when long;
 - underline wrong lines or portions, circle wrong words or formulas, tick
   correct portions where useful; mix freely.
+- a part left unanswered gets only its `00`: no comment or cross, since there is
+  no writing to correct.
 
 ## Approval and submit
 

@@ -326,34 +326,30 @@ async function runSubmit({ open, fs, signal }: { open: Required<OpenScript>; fs:
     entry: evaluation.key,
     maxMarks: evaluation.marksPerQuestion,
     solverMarks: solution.result.marks,
-    marks: decision.marks,
     decision: decision.action,
-    comment: decision.comment,
     confidence: solution.result.confidence,
     flags: solution.result.flags,
     solveSeconds: solution.seconds,
     stub: true,
   })
-  const said = decision.comment ? ` Teacher's comment: "${decision.comment}".` : ""
-
   if (decision.action === "approve") {
     return ok([
-      `APPROVED by the teacher: ${decision.marks}/${evaluation.marksPerQuestion}.${said}`,
+      `APPROVED by the teacher: ${solution.result.marks}/${evaluation.marksPerQuestion}.`,
       "Submitting is not enabled yet: nothing was sent to the portal and the script is still open.",
       "STOP here and tell the teacher. Do not try to submit any other way.",
     ])
   }
   if (decision.action === "resolve") {
     return ok([
-      `The teacher wants this script graded again.${said}`,
-      decision.comment ? `Next: solve --note "${decision.comment.replaceAll('"', "'")}"` : "Next: `solve --note` with what was wrong; ask the teacher if unclear.",
+      "The teacher wants this script graded again.",
+      'Next: ask the teacher what was wrong, wait for their answer, then run `solve --note "<what they said>"`.',
     ])
   }
   const tab = await portalTab()
   const released = await ask(tab.id, { type: "release" })
-  state.skipped.set(evaluation.id, decision.comment || "skipped by the teacher")
+  state.skipped.set(evaluation.id, "skipped by the teacher")
   state.open = null
-  return ok([`The teacher skipped script ${evaluation.id}.${said}`, released.released ? "It was released; move on." : released.message])
+  return ok([`The teacher skipped script ${evaluation.id}.`, released.released ? "It was released; move on." : released.message])
 }
 
 export const logCommand = guarded("log", async (args) => {

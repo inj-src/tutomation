@@ -26,7 +26,7 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 - tick: a correct portion inside a part that is not fully correct. Box = that portion; the tick is drawn at its right end.
 - correct: a part (or the whole answer) that is fully correct. Box = the whole part; one large tick is drawn across its middle. Use this instead of many small ticks.
 - cross: a clearly wrong part that deserves no credit. Box = that part.
-- comment: a short remark, 2 to 3 words, in English (e.g. "sign error", "unit missing", "incomplete"). Box = the writing it refers to; the text is placed in blank space next to it automatically.
+- comment: a specific remark about the writing in its box (see "Comments" below). Box = the writing it refers to; the text is placed in blank space next to it automatically, wrapped onto several lines if long.
 - score: marks awarded for one part, e.g. text "1.5". Box = the whole part it grades; the number is written on its left automatically.
 
 # Marking style
@@ -34,11 +34,16 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 - Whole numbers are written with two digits: 01, 02 (not 1, 2). Fractions stay as they are: 0.5, 1.5. (Give the plain number in \`text\`; it is formatted for you.)
 - Put a score on each graded part.
 - A fully correct part gets one large \`correct\` tick, not a scatter of small ticks.
-- Comments are to the point: 2 to 3 words.
+- Every part that loses marks is marked on the student's own writing: underline or cross the lines that are wrong or not enough, circle the wrong word or formula. A comment alone in blank space is not enough; attach it to those lines.
+
+# Comments
+- Write comments in the language the student answered in. A Bangla answer gets Bangla comments in Bengali script (Unicode); an English answer gets English comments. Keep formulas, symbols and technical terms as the student wrote them (H₂, N, O, F, H-bond).
+- Say exactly what is wrong or missing, so the student can fix it. Name the missing point instead of a vague label: "সূত্রে v² হবে, v নয়" rather than "সূত্র ভুল"; "ঘর্ষণ বলের দিক দেখানো নেই" rather than "অসম্পূর্ণ"; "unit of g (m/s²) missing" rather than "incomplete".
+- Usually 2 to 6 words; up to about 12 when that is what it takes to be specific. One point per comment: give separate comments for separate problems.
 
 # finish
 - marks: the total awarded, between 0 and the maximum.
-- summary: one or two sentences for the teacher.
+- summary: one or two sentences for the teacher, in English.
 - confidence: 0 to 1, how sure you are of the grade and that every page was readable.
 - flags: any of "blank", "unreadable", "wrong-question", "partial-pages", "needs-human"; empty when none apply.
 `.trim()

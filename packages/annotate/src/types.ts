@@ -29,7 +29,7 @@ export interface Mark {
    * correct/score, the writing a comment refers to.
    */
   box: GridBox
-  /** Required for `comment` (2–3 words) and `score` (a number such as 0.5). */
+  /** Required for `comment` (a specific remark, in the answer's language) and `score` (a number such as 0.5). */
   text?: string
 }
 

@@ -1,7 +1,6 @@
 /**
  * One line per reviewed script: what the solver said and what the teacher
- * decided, with their comment. These comments are the feedback set for
- * tuning the solver later. Kept in `chrome.storage.local`.
+ * decided. Kept in `chrome.storage.local`.
  */
 const KEY = "decision-log"
 const MAX_ENTRIES = 5000
@@ -12,9 +11,7 @@ export interface LogEntry {
   entry: string
   maxMarks: number
   solverMarks: number
-  marks: number
   decision: "approve" | "resolve" | "skip"
-  comment: string
   confidence: number
   flags: string[]
   solveSeconds: number

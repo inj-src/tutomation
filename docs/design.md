@@ -51,7 +51,7 @@ Side panel                           Udvash tab (content script)
 | `navigate [category] [entry]` | lists categories, or a category's entries, or opens an entry's next script |
 | `scrape` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/` |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
-| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve: <comment>`, `skipped` or `not-saved` |
+| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve`, `skipped` or `not-saved` |
 | `release` | sends Exit for whatever script is running (the site's own Exit) |
 | `skip "<reason>"` | Exit plus add the script `Id` to the session skip list |
 | `log` | prints `log.jsonl` |
@@ -139,7 +139,9 @@ Kept until the prototype shows a winner:
 Carried over from v1, to be refined later:
 
 - numbers written as `01`, not `1`;
-- comments are 2 to 3 words, in English;
+- comments are in the language the student answered in (Bangla answers get Bangla
+  comments), specific about what is wrong or missing (usually 2–6 words, up to ~12),
+  attached to the student's own lines, and wrapped when long;
 - underline wrong lines or portions, circle wrong words or formulas, tick
   correct portions where useful; mix freely.
 
@@ -150,10 +152,11 @@ Carried over from v1, to be refined later:
 the teacher decides:
 
 - question/sample answer and the annotated script side by side;
-- editable marks, solver confidence and flags;
-- a comment box that is always logged with the decision;
-- **Approve**, **Re-solve** (the comment goes to `solve --note`), and **Skip**
-  (releases the script and adds it to the skip list).
+- the solver's marks, confidence and flags (read-only);
+- **Approve**, **Re-solve** (the driver asks the teacher what was wrong and runs
+  `solve --note`), and **Skip** (releases the script and adds it to the skip list).
+
+The dialog is a dev-mode check only: in production the driver submits without it.
 
 The pending review lives in `chrome.storage.session`; closing the dialog keeps
 it, and the side panel's **Review pending** button reopens it.
@@ -171,9 +174,8 @@ the teacher.
 
 - The fx terminal session is saved in IndexedDB and resumes when the panel
   reopens.
-- Each finished script appends a line to `log.jsonl`: `Id`, entry, marks,
-  decision, comment, confidence, duration. These comments are the feedback set
-  for tuning the solver later.
+- Each reviewed script appends an entry to the decision log (`chrome.storage.local`):
+  `Id`, entry, the solver's marks, decision, confidence, flags, duration.
 
 ## Layout
 

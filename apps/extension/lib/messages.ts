@@ -62,7 +62,7 @@ export interface Approval {
   scriptId: string
   label: string
   maxMarks: number
-  /** The solver's marks; the teacher may change them. */
+  /** The solver's marks. */
   marks: number
   confidence: number
   flags: string[]
@@ -73,11 +73,9 @@ export interface Approval {
 
 export type DecisionAction = "approve" | "resolve" | "skip"
 
+/** Dev-mode review only: in production the driver submits without asking. */
 export interface Decision {
   action: DecisionAction
-  marks: number
-  /** Always logged; for "resolve" it is also the solver's hint. */
-  comment: string
 }
 
 /** From the Udvash tab to the side panel when the teacher decides. */

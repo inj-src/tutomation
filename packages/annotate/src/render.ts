@@ -13,6 +13,8 @@ export interface PlacedMark {
   snapped: boolean
   /** Where the text goes, for comment and score. */
   textBox?: Rect
+  /** The text as drawn: one line for a score, wrapped lines for a comment. */
+  lines?: string[]
 }
 
 export interface PlaceOptions {
@@ -32,8 +34,30 @@ export function textOf(mark: Mark) {
   return Number.isFinite(value) ? formatMark(value) : (mark.text ?? "")
 }
 
+const fontSize = (width: number) => Math.round(Math.max(16, width / 36))
+const lineHeight = (width: number) => Math.round(fontSize(width) * 1.3)
+
+/** Bangla comments need a font with Bengali glyphs; Latin text and digits use the first family. */
 export function fontFor(width: number) {
-  return `bold ${Math.round(Math.max(16, width / 36))}px sans-serif`
+  return `bold ${fontSize(width)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, sans-serif`
+}
+
+/** Comments wider than this share of the page wrap onto more lines. */
+const COMMENT_MAX_WIDTH = 0.4
+
+/** Breaks `text` at spaces into lines no wider than `max` pixels (a longer single word keeps its own line). */
+export function wrapText(ctx: Pick<Ctx2D, "measureText">, text: string, max: number): string[] {
+  const lines: string[] = []
+  let line = ""
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word
+    if (line && ctx.measureText(next).width > max) {
+      lines.push(line)
+      line = word
+    } else line = next
+  }
+  if (line) lines.push(line)
+  return lines
 }
 
 /** Turns the solver's grid-unit marks into pixel boxes on the upright page. */
@@ -50,10 +74,14 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
       options.snap && SNAPPED.has(mark.kind) ? snapToInk(ink, target, margin) : { box: target, snapped: false }
     if (mark.kind !== "comment" && mark.kind !== "score") return { mark, box, snapped }
     const text = textOf(mark)
-    const size = { w: Math.ceil(ctx.measureText(text).width) + 8, h: Math.round(width / 36) + 8 }
+    const lines = mark.kind === "comment" ? wrapText(ctx, text, width * COMMENT_MAX_WIDTH) : [text]
+    const size = {
+      w: Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + 8,
+      h: lines.length * lineHeight(width) + 8,
+    }
     // A part's score goes on its left; a comment moves to blank paper next to its target.
     const textBox = mark.kind === "score" ? leftSpot(ink, target, size) : blankSpot(ink, box, size)
-    return { mark, box, snapped, textBox }
+    return { mark, box, snapped, textBox, lines }
   })
   ctx.restore()
   return placed
@@ -72,7 +100,8 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
   ctx.font = fontFor(width)
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
-  for (const { mark, box, textBox } of placed) {
+  const step = lineHeight(width)
+  for (const { mark, box, textBox, lines } of placed) {
     const h = box.y2 - box.y1
     ctx.beginPath()
     switch (mark.kind) {
@@ -126,7 +155,7 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
       }
       case "comment":
       case "score":
-        if (textBox) ctx.fillText(textOf(mark), textBox.x1 + 4, (textBox.y1 + textBox.y2) / 2)
+        if (textBox) (lines ?? [textOf(mark)]).forEach((line, i) => ctx.fillText(line, textBox.x1 + 4, textBox.y1 + 4 + step * (i + 0.5)))
         break
     }
     ctx.stroke()

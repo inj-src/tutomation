@@ -1,7 +1,7 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
 import { inkMap, isSingleColour, type InkMap } from "./ink"
 import { coverage, CROWDED, drawMarks, placeMarks, type PlacedMark } from "./render"
-import { FLAGS, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
+import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { SOLVER_INSTRUCTIONS } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
 
@@ -219,7 +219,8 @@ export function createSolver(input: {
       async execute({ page: n, marks, preview = false }: { page: number; marks: Mark[]; preview?: boolean }) {
         const page = pageOf(n)
         if (page.fixed.length) return `Page ${n} is a single-colour page (an upload fault) and is already marked; leave it as it is.`
-        page.marks = marks
+        // Hard rule: no em or en dashes in anything written on the page.
+        page.marks = marks.map((m) => (m.text ? { ...m, text: plainDashes(m.text) } : m))
         const { canvas, placed } = rendered(page)
         const snappable = placed.filter((p) => ["underline", "circle", "tick", "cross"].includes(p.mark.kind))
         const snapped = snappable.filter((p) => p.snapped).length
@@ -290,6 +291,7 @@ export function createSolver(input: {
           pushedBack = true
           return `Error: ${crowded.map((p) => crowdedAdvice(p.n, p.texts)).join(" ")} Then call finish again.`
         }
+        input = { ...input, summary: plainDashes(input.summary) }
         result = flat().length && !input.flags.includes("upload-error") ? { ...input, flags: [...input.flags, "upload-error"] } : input
         // Let the tool call complete first, then the host may end the turn.
         if (input && onFinish) setTimeout(onFinish, 0)

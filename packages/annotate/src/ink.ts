@@ -20,9 +20,14 @@ export interface InkMap {
   sum: Float64Array
   /** Summed-area table of the pixels that are not paper at all: the desk, a laptop or a dark frame around the photo. */
   off: Float64Array
-  /** The paper's colour (median RGB), for the outline that keeps text readable over writing. */
+  /** The paper's colour over the whole page (median RGB). */
   paper: [number, number, number]
+  /** Mean paper colour per \`PAPER_CELL\`-px cell (RGB, then a pixel count per cell): light changes across a photo. */
+  paperCells: { cols: number; rows: number; rgb: Float64Array; count: Uint32Array }
 }
+
+/** Size of the cells the paper's local colour is averaged over. */
+const PAPER_CELL = 24
 
 /** Background, not paper: darker than this share of the paper's brightness, over a whole neighbourhood (a pen stroke is too thin to darken it). */
 const OFF_PAGE = 0.55
@@ -46,6 +51,9 @@ export function inkMap(page: Pixels, options: InkOptions = DEFAULT_INK): InkMap 
   const paperLum = 0.299 * paper[0] + 0.587 * paper[1] + 0.114 * paper[2]
   const mask = new Uint8Array(w * h)
   const offMask = new Uint8Array(w * h)
+  const cols = Math.ceil(w / PAPER_CELL)
+  const rows = Math.ceil(h / PAPER_CELL)
+  const cells = { cols, rows, rgb: new Float64Array(cols * rows * 3), count: new Uint32Array(cols * rows) }
   const r = options.radius
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -58,9 +66,158 @@ export function inkMap(page: Pixels, options: InkOptions = DEFAULT_INK): InkMap 
       if (mean < paperLum * OFF_PAGE && lum[i]! < paperLum * OFF_PAGE) offMask[i] = 1
       if (red > green + 50 && red > blue + 50) continue
       if (lum[i]! < mean - options.contrast) mask[i] = 1
+      else if (!offMask[i]) {
+        const c = Math.floor(y / PAPER_CELL) * cols + Math.floor(x / PAPER_CELL)
+        cells.rgb[c * 3]! += red
+        cells.rgb[c * 3 + 1]! += green
+        cells.rgb[c * 3 + 2]! += blue
+        cells.count[c]!++
+      }
     }
   }
-  return { width: w, height: h, mask, sum: summedArea(mask, w, h), off: summedArea(offMask, w, h), paper }
+  return { width: w, height: h, mask, sum: summedArea(mask, w, h), off: summedArea(offMask, w, h), paper, paperCells: cells }
+}
+
+/** The paper's own colour around \`box\` (one cell beyond it on each side), or the page's when none is seen there. */
+export function paperNear(ink: InkMap, box: Rect): [number, number, number] {
+  const { cols, rows, rgb, count } = ink.paperCells
+  const cx1 = Math.max(0, Math.floor(box.x1 / PAPER_CELL) - 1)
+  const cy1 = Math.max(0, Math.floor(box.y1 / PAPER_CELL) - 1)
+  const cx2 = Math.min(cols - 1, Math.floor((box.x2 - 1) / PAPER_CELL) + 1)
+  const cy2 = Math.min(rows - 1, Math.floor((box.y2 - 1) / PAPER_CELL) + 1)
+  const sum = [0, 0, 0]
+  let n = 0
+  for (let cy = cy1; cy <= cy2; cy++) {
+    for (let cx = cx1; cx <= cx2; cx++) {
+      const c = cy * cols + cx
+      for (let k = 0; k < 3; k++) sum[k]! += rgb[c * 3 + k]!
+      n += count[c]!
+    }
+  }
+  return n ? [Math.round(sum[0]! / n), Math.round(sum[1]! / n), Math.round(sum[2]! / n)] : ink.paper
+}
+
+/** A straight piece of an underline, from (x1, y1) to (x2, y2). */
+export interface Segment {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+/** The steepest an underline follows the writing: about 12°. A phone photo rarely tilts a line more. */
+const MAX_SLOPE = Math.tan((12 * Math.PI) / 180)
+
+/**
+ * The baseline under each line of writing in \`box\`, for an underline that
+ * follows the writing: tilted where the line is tilted, one piece per line
+ * when the box spans several, and broken where a wide gap separates words.
+ * Lines are bands of the row profile; each band's baseline is a robust line
+ * fit through the bottom of its ink, slice by slice (descenders and stray
+ * strokes are outliers). Only lines centred inside \`target\` (the solver's own
+ * box, before snapping widened it) count, and a line cut off by the box edge
+ * is the next line's top, not one to underline. Ink-free boxes get one level
+ * line under the box.
+ */
+export function baselines(ink: InkMap, box: Rect, target: Rect = box): Segment[] {
+  const b = clip(box, ink.width, ink.height)
+  const level: Segment[] = [{ x1: b.x1, y1: b.y2, x2: b.x2, y2: b.y2 }]
+  if (b.x2 - b.x1 < 8 || b.y2 - b.y1 < 4 || inkIn(ink, b) < 8) return level
+  const row = (y: number, x1 = b.x1, x2 = b.x2) => inkIn(ink, { x1, y1: y, x2, y2: y + 1 })
+  // Rows of writing: runs where the (lightly smoothed) row profile rises above a quarter of its peak.
+  // Lines that touch (a descender meeting the next line's top) still leave a valley that deep.
+  const raw = Array.from({ length: b.y2 - b.y1 }, (_, i) => row(b.y1 + i))
+  const profile = raw.map((_, i) => (raw[i - 1] ?? 0) * 0.25 + raw[i]! * 0.5 + (raw[i + 1] ?? 0) * 0.25)
+  const peak = Math.max(...profile)
+  let bands: { y1: number; y2: number }[] = []
+  profile.forEach((v, i) => {
+    if (v <= peak / 4) return
+    const last = bands.at(-1)
+    if (last && last.y2 >= b.y1 + i - 3) last.y2 = b.y1 + i + 1
+    else bands.push({ y1: b.y1 + i, y2: b.y1 + i + 1 })
+  })
+  // A sliver of the line above or below (a few descenders caught by the box) is not a line of writing.
+  const weight = bands.map((band) => inkIn(ink, { x1: b.x1, y1: band.y1, x2: b.x2, y2: band.y2 }))
+  const heights = bands.map((band) => band.y2 - band.y1).sort((p, q) => p - q)
+  const typical = heights[Math.floor(heights.length / 2)] ?? 0
+  const tallest = heights.at(-1) ?? 0
+  bands = bands.filter((band, i) => {
+    const centre = (band.y1 + band.y2) / 2
+    const cut = (band.y1 <= b.y1 + 1 || band.y2 >= b.y2 - 1) && band.y2 - band.y1 < tallest * 0.6
+    // A drawn arrow, fraction bar or ruled line, not writing: thinner than a third of the tallest line,
+    // or a short band whose ink piles into one or two rows (the shaft) with only an arrowhead around it.
+    const rows = raw.slice(band.y1 - b.y1, band.y2 - b.y1)
+    const core = rows.filter((v) => v >= Math.max(...rows) / 2).length
+    const thin = band.y2 - band.y1 < tallest / 3 || (band.y2 - band.y1 < tallest / 2 && core <= Math.max(3, tallest * 0.15))
+    return weight[i]! >= Math.max(...weight) * 0.25 && band.y2 - band.y1 >= typical * 0.4 && centre >= target.y1 && centre <= target.y2 && !cut && !thin
+  })
+  if (!bands.length) return level
+  const segments: Segment[] = []
+  for (const band of bands) {
+    const bh = band.y2 - band.y1
+    const top = Math.max(b.y1, Math.round(band.y1 - bh * 0.25))
+    const bottom = Math.min(b.y2, Math.round(band.y2 + bh * 0.25))
+    const step = Math.max(4, Math.round(bh * 0.5))
+    // Per slice: the height above which all but the lowest twentieth of its ink lies.
+    const slices: { x1: number; x2: number; y: number | null }[] = []
+    for (let x = b.x1; x < b.x2; x += step) {
+      const x2 = Math.min(b.x2, x + step)
+      const total = inkIn(ink, { x1: x, y1: top, x2, y2: bottom })
+      let y: number | null = null
+      if (total >= 3) {
+        let below = 0
+        for (let yy = bottom - 1; yy >= top; yy--) {
+          below += row(yy, x, x2)
+          if (below >= total * 0.05) {
+            y = yy + 1
+            break
+          }
+        }
+      }
+      slices.push({ x1: x, x2, y })
+    }
+    const fit = fitLine(slices.filter((c) => c.y !== null).map((c) => [(c.x1 + c.x2) / 2, c.y!]))
+    if (!fit) continue
+    // Split where empty slices span more than two and a half line heights: separate words or phrases.
+    let run: typeof slices = []
+    const flush = () => {
+      if (run.length) segments.push({ x1: run[0]!.x1, y1: fit(run[0]!.x1), x2: run.at(-1)!.x2, y2: fit(run.at(-1)!.x2) })
+      run = []
+    }
+    let empty = 0
+    for (const c of slices) {
+      if (c.y === null) {
+        empty += c.x2 - c.x1
+        continue
+      }
+      if (empty > bh * 2.5) flush()
+      empty = 0
+      run.push(c)
+    }
+    flush()
+  }
+  return segments.length ? segments : level
+}
+
+/** Least-squares line through points, refitted without outliers, its slope capped at \`MAX_SLOPE\`. */
+function fitLine(points: [number, number][]): ((x: number) => number) | null {
+  if (!points.length) return null
+  const solve = (ps: [number, number][]) => {
+    const n = ps.length
+    const mx = ps.reduce((a, p) => a + p[0], 0) / n
+    const my = ps.reduce((a, p) => a + p[1], 0) / n
+    const sxx = ps.reduce((a, p) => a + (p[0] - mx) ** 2, 0)
+    const slope = n < 3 || sxx === 0 ? 0 : Math.max(-MAX_SLOPE, Math.min(MAX_SLOPE, ps.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / sxx))
+    return { slope, c: my - slope * mx }
+  }
+  let { slope, c } = solve(points)
+  const residuals = points.map(([x, y]) => Math.abs(y - (slope * x + c)))
+  const mad = [...residuals].sort((p, q) => p - q)[Math.floor(residuals.length / 2)]!
+  const kept = points.filter((_, i) => residuals[i]! <= Math.max(2, mad * 2.5))
+  if (kept.length >= 2 && kept.length < points.length) ({ slope, c } = solve(kept))
+  // The lowest kept point sets the height, so the line passes under the writing, not through it.
+  const drop = Math.max(0, ...kept.map(([x, y]) => y - (slope * x + c)))
+  return (x) => slope * x + c + drop
 }
 
 /** Per-channel median of about 20k sampled pixels: the paper, on any page that is mostly paper. */

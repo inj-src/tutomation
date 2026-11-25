@@ -1,4 +1,4 @@
-import { blankSpot, inkIn, offIn, overlapArea, scoreSpot, snapToInk, type InkMap } from "./ink"
+import { baselines, blankSpot, inkIn, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap } from "./ink"
 import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type OvalStyle, type ScoreLine, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
@@ -107,6 +107,8 @@ export const coverage = (ink: InkMap, box: Rect) => {
   return (inkIn(ink, box) + offIn(ink, box)) / area
 }
 export const CROWDED = 0.025
+/** Text crossing less than this share of writing is left as it is: an outline there would only show as a faint rim. */
+const OUTLINED = 0.005
 
 const penWidth = (k: number) => Math.max(1, 2.5 * k)
 
@@ -124,8 +126,12 @@ function clampStrokes(strokes: Stroke[], width: number, height: number, pad: num
   return strokes.map((s) => s.map(([x, y, p]) => [x + dx, y + dy, p]))
 }
 
+/** An underline longer than this share of the page is sometimes drawn in two strokes, the pen lifted midway. */
+const LIFT_LENGTH = 0.33
+
 /** The pen strokes for a non-text mark, in pixels. Seeded from its box, so the same marks draw the same way. */
-function strokesFor(mark: Mark, box: Rect, k: number, width: number, height: number, oval?: OvalStyle): Stroke[] {
+function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalStyle, target: Rect = box): Stroke[] {
+  const { width, height } = ink
   const pen = penWidth(k)
   const rand = seeded(seedOf(box, mark.kind.length))
   const w = box.x2 - box.x1
@@ -134,9 +140,24 @@ function strokesFor(mark: Mark, box: Rect, k: number, width: number, height: num
   const pad = Math.ceil(pen * 2)
   let raw: Stroke[]
   switch (mark.kind) {
-    case "underline":
-      raw = underlineStroke(box.x1, box.x2, Math.min(box.y2 + pen * 1.5, height - pad), rand)
+    case "underline": {
+      // Under each line of writing in the box, along its tilt; broken at wide gaps and between lines.
+      const below = (y: number) => Math.min(y + pen * 1.5, height - pad)
+      raw = baselines(ink, box, target).flatMap((s) => {
+        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1)
+        if (len < width * LIFT_LENGTH || rand() < 0.6) return underlineStroke(s.x1, below(s.y1), s.x2, below(s.y2), rand)
+        // The pen lifts once along a long line: two strokes meeting near the middle, barely overlapping.
+        const t = 0.45 + rand() * 0.15
+        const mx = s.x1 + (s.x2 - s.x1) * t
+        const my = s.y1 + (s.y2 - s.y1) * t
+        const gap = len * (rand() * 0.03 - 0.01)
+        return [
+          ...underlineStroke(s.x1, below(s.y1), mx - gap / 2, below(my), rand),
+          ...underlineStroke(mx + gap / 2, below(my), s.x2, below(s.y2), rand),
+        ]
+      })
       break
+    }
     case "circle": {
       // Single words use a √2 ellipse so all corners stay inside; wide phrases
       // use a gentler superellipse (in ovalStroke) so ends don't flare into adjacent words.
@@ -224,7 +245,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   // Strokes tied to a word or part first; then ticks and crosses, which may step aside.
   const movable = (p: PlacedMark) => p.mark.kind === "tick" || p.mark.kind === "cross"
   for (const p of [...placed.filter((p) => !movable(p)), ...placed.filter(movable)]) {
-    let strokes = strokesFor(p.mark, p.box, k, width, height, options.oval)
+    let strokes = strokesFor(p.mark, p.box, k, ink, options.oval, toPx(p.mark.box, width, height))
     if (!strokes.length) continue
     if (movable(p)) strokes = clampStrokes(stepAside(strokes, taken), width, height, Math.ceil(pen * 2))
     p.strokes = strokes
@@ -236,8 +257,8 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     w: Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + textPad(kk) * 2,
     h: lines.length * lineHeight(kk) + textPad(kk) * 2,
   })
-  const paper = `rgb(${ink.paper.join(", ")})`
-  const outlineIf = (box: Rect) => (inkIn(ink, box) + offIn(ink, box) > 0 ? paper : undefined)
+  // Outlined in the paper's colour right there (light changes across a photo), only where the text really crosses writing.
+  const outlineIf = (box: Rect) => (coverage(ink, box) > OUTLINED ? `rgb(${paperNear(ink, box).join(", ")})` : undefined)
   // A part's score goes on its left, or under it; never level with another part.
   const scores = placed.filter((p) => p.mark.kind === "score")
   for (const p of scores) {

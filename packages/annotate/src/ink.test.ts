@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { blankSpot, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { baselines, blankSpot, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -118,5 +118,49 @@ describe("background around the photo", () => {
     expect(offIn(ink, box)).toBe(0)
     const plain = scoreSpot(blankPage(400, 400), { x1: 2, y1: 100, x2: 380, y2: 200 }, { w: 40, h: 24 }, [], 6, [], 12)
     expect(plain.x1).toBeGreaterThanOrEqual(12)
+  })
+})
+
+describe("underlines follow the writing", () => {
+  /** A row of 10x20 "letters" starting at (x, y), each one `drop` px lower than the last. */
+  const word = (x: number, y: number, count: number, drop = 0) =>
+    Array.from({ length: count }, (_, i) => ({ x1: x + i * 14, y1: Math.round(y + i * drop), x2: x + i * 14 + 10, y2: Math.round(y + i * drop) + 20 }))
+
+  it("tilts with a line that runs downhill", () => {
+    const ink = page(400, 200, word(20, 40, 20, 1.5))
+    const segs = baselines(ink, { x1: 10, y1: 30, x2: 310, y2: 100 })
+    expect(segs).toHaveLength(1)
+    const [s] = segs
+    expect(s!.y2 - s!.y1).toBeGreaterThan(15)
+    // Under the letters, not through them.
+    expect(s!.y1).toBeGreaterThanOrEqual(56)
+  })
+
+  it("draws one line under each line of writing in a tall box", () => {
+    const ink = page(400, 200, [...word(20, 30, 15), ...word(20, 80, 15)])
+    const segs = baselines(ink, { x1: 10, y1: 20, x2: 240, y2: 110 })
+    expect(segs).toHaveLength(2)
+    expect(segs[0]!.y1).toBeLessThan(60)
+    expect(segs[1]!.y1).toBeGreaterThan(95)
+  })
+
+  it("breaks across a wide gap between words", () => {
+    const ink = page(400, 200, [...word(20, 40, 5), ...word(250, 40, 5)])
+    const segs = baselines(ink, { x1: 10, y1: 30, x2: 330, y2: 70 })
+    expect(segs).toHaveLength(2)
+    expect(segs[0]!.x2).toBeLessThan(120)
+    expect(segs[1]!.x1).toBeGreaterThan(200)
+  })
+
+  it("does not underline a drawn arrow under the writing", () => {
+    // Thin pen strokes for the letters; the arrow's long shaft is the heaviest row on the page and
+    // its head makes the band as tall as a third of a letter, so only the shape gives it away.
+    const strokes = Array.from({ length: 12 }, (_, i) => ({ x1: 20 + i * 14, y1: 30, x2: 24 + i * 14, y2: 50 }))
+    const shaft = { x1: 20, y1: 66, x2: 140, y2: 68 }
+    const head = { x1: 120, y1: 63, x2: 160, y2: 71 }
+    const ink = page(400, 200, [...strokes, shaft, head])
+    const segs = baselines(ink, { x1: 10, y1: 20, x2: 190, y2: 80 })
+    expect(segs).toHaveLength(1)
+    expect(segs[0]!.y1).toBeLessThan(60)
   })
 })

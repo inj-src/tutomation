@@ -58,6 +58,7 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
   - Incomplete statement: underline the line, and say what it lacks: "সক্রিয়তা অনুযায়ী সাজানো উল্লেখ নেই".
 - Never a vague label ("অসম্পূর্ণ", "ভুল", "incomplete", "conditions missing"): always the specific item.
 - In a part that is only partly right, put a small \`tick\` on each point the student got right, so the student sees what earned the marks.
+- Never write an em dash (—) or en dash (–), in comments or anywhere else: use a plain hyphen (-), a comma or a full stop. This is a hard rule.
 - Up to about 12 words each; one point per comment. Long comments are wrapped for you. On a page with little blank paper (a short strip, or writing edge to edge), keep each comment to about 6 words.
 
 # finish

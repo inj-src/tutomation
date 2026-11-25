@@ -203,11 +203,17 @@ export function crossStrokes(size: number, left: number, cy: number, rand: Rando
   )
 }
 
-/** An underline: one gently curving stroke, slightly sloped, pressed hardest early and lifting at the end. */
-export function underlineStroke(x1: number, x2: number, y: number, rand: Random): Stroke[] {
-  const len = x2 - x1
-  const a: Vec = [x1 - len * 0.02 * rand(), y + jitter(rand) * len * 0.008]
-  const b: Vec = [x2 + len * 0.03 * rand(), y + jitter(rand) * len * 0.015]
+/**
+ * An underline from (x1, y1) to (x2, y2), following the writing's own tilt: one
+ * gently curving stroke, pressed hardest early and lifting at the end.
+ */
+export function underlineStroke(x1: number, y1: number, x2: number, y2: number, rand: Random): Stroke[] {
+  const len = Math.hypot(x2 - x1, y2 - y1)
+  const ux = (x2 - x1) / len
+  const uy = (y2 - y1) / len
+  const along = (x: number, y: number, t: number, off: number): Vec => [x + ux * t - uy * off, y + uy * t + ux * off]
+  const a = along(x1, y1, -len * 0.02 * rand(), jitter(rand) * len * 0.008)
+  const b = along(x2, y2, len * 0.03 * rand(), jitter(rand) * len * 0.015)
   const press = (t: number) => (t < 0.15 ? lerp(0.5, 0.85, t / 0.15) : lerp(0.85, 0.3, (t - 0.15) / 0.85))
   return [curve(a, bowed(a, b, -0.02 + jitter(rand) * 0.015), b, press, 28)]
 }

@@ -134,14 +134,23 @@ The solver usually annotates every page and finishes in one reply.
      box;
   4. if the snapped box shrinks, grows, or moves too much, keep the model's
      box unchanged;
-  5. underline sits just under the snapped bottom; circles wrap the snapped
+  5. underlines follow the writing (below); circles wrap the snapped
      box; ticks and crosses go at its right end, stepping aside if they would
      cover much of another red mark (a slight touch is fine); comments are not
      snapped but placed in the nearest blank area so they never cover
      handwriting.
+- **Underlines follow the writing.** Inside the snapped box, each line of
+  writing the model's box covers gets its own underline, fitted to the bottom
+  of its ink, so a line written uphill or downhill gets a tilted underline
+  (capped at 12°). A wide gap between words breaks it in two, and a long one
+  sometimes gets a pen lift in the middle. Slivers of the line above or below,
+  and drawn arrows, fraction bars and ruled lines (a heavy row or two with
+  little around it) are not lines of writing and get no underline.
 - **Crowded pages.** With no blank paper near it, a comment first tries a
   narrower wrap (down to a side margin) and a font 15% smaller. Text that still
-  crosses writing is outlined in the paper's own colour so it stays readable.
+  crosses writing (more than 0.5% of its box) is outlined in the colour of the
+  paper round it, so it stays readable without a visible border. The outline
+  costs about 1 ms a page.
   If more than 2.5% of a comment's box is writing (`CROWDED`), the solver is
   sent back once to shorten it to about 6 words, merge it or drop it. Measured
   2026-11-25: clean comments cover under 1%, ones written over a line 3–8%.
@@ -175,7 +184,8 @@ Carried over from v1, to be refined later:
 - numbers written as `01`, not `1`;
 - comments are in the script's version, the language the question is printed in
   (a Bangla-version script gets Bangla comments even where the student wrote only
-  formulas), specific about what is wrong or missing (usually 2–6 words, up to ~12),
+  formulas), never contain an em or en dash (the prompt forbids them and
+  `plainDashes` turns any that slip through into " - "), specific about what is wrong or missing (usually 2–6 words, up to ~12),
   attached to the student's own lines, and wrapped when long; they may copy wording
   from the sample answer or quote the student;
 - process right, result wrong (a calculation slip, a misspelt name): the process

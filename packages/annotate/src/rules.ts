@@ -30,6 +30,9 @@ export function rejectionComments(rejection: Rejection, flow?: ScriptFlow): stri
   return rejection === "wrong-question" && flow ? [texts[flow]!] : Object.values(texts)
 }
 
+/** Dashes the solver must not use (em, en, horizontal bar): each becomes a plain hyphen. */
+export const plainDashes = (text: string) => text.replace(/\s*[\u2014\u2013\u2015]\s*/gu, " - ")
+
 /** Compares comments ignoring surrounding space and a closing full stop (। or .). */
 export const sameComment = (a: string, b: string) => {
   const clean = (s: string) => s.trim().replace(/[।.]$/u, "").trim()

@@ -120,20 +120,46 @@ function wobble(keys: readonly PenPoint[], rand: Random, amount: number, angle: 
 const radians = (degrees: number) => (degrees * Math.PI) / 180
 
 /**
- * Tick variants, as key points at unit scale (x right, y down; the turn at 0,0)
- * with the pen's pressure. Each is one stroke, drawn without lifting the pen,
- * ending in a tail that fades as the pen lifts. One is picked per tick.
+ * Tick variants at unit scale (x right, y down; the turn at 0,0). The lead-in
+ * and down-stroke are key points with the pen's pressure; the up-stroke is an
+ * angle above horizontal, a length, and an outward bend (toward the lower
+ * right, flattening the tail). The bend is never negative, so the tail is
+ * straight or curves slightly outward, never back in.
  */
-const TICKS: readonly (readonly PenPoint[])[] = [
+interface TickVariant {
+  down: readonly PenPoint[]
+  angle: number
+  length: number
+  bend: number
+}
+
+const TICKS: readonly TickVariant[] = [
   // Classic: short down-stroke, long straight flick.
-  [[-0.55, -0.7, 0.45], [-0.25, -0.3, 0.7], [0, 0, 0.95], [0.6, -0.9, 0.6], [1.3, -2.1, 0.25], [1.55, -2.55, 0.04]],
+  { down: [[-0.55, -0.7, 0.45], [-0.25, -0.3, 0.7]], angle: 58, length: 2.9, bend: 0.02 },
   // Hooked: the pen lands with a small curl before the down-stroke.
-  [[-0.8, -0.5, 0.3], [-0.66, -0.7, 0.45], [-0.45, -0.48, 0.65], [-0.2, -0.2, 0.85], [0, 0, 0.95], [0.55, -0.95, 0.55], [1.15, -2.2, 0.2], [1.32, -2.52, 0.04]],
-  // Rounded: a soft U at the bottom and a shorter flick.
-  [[-0.6, -0.9, 0.5], [-0.35, -0.35, 0.75], [-0.1, 0.05, 0.95], [0.15, 0.02, 0.9], [0.6, -0.7, 0.6], [1.1, -1.7, 0.25], [1.3, -2.1, 0.04]],
-  // Quick: a tiny down-stroke and a long, flatter flick whose tail curls right.
-  [[-0.3, -0.35, 0.55], [0, 0, 0.95], [0.7, -0.75, 0.6], [1.6, -1.65, 0.3], [2.3, -2.2, 0.12], [2.65, -2.3, 0.03]],
+  { down: [[-0.8, -0.5, 0.3], [-0.66, -0.7, 0.45], [-0.45, -0.48, 0.65], [-0.2, -0.2, 0.85]], angle: 62, length: 2.7, bend: 0.03 },
+  // Rounded: a soft bottom and a shorter flick.
+  { down: [[-0.6, -0.9, 0.5], [-0.35, -0.35, 0.75], [-0.12, -0.02, 0.92]], angle: 54, length: 2.4, bend: 0.04 },
+  // Quick: a tiny down-stroke and a long, flatter flick.
+  { down: [[-0.3, -0.35, 0.55]], angle: 46, length: 3.4, bend: 0.06 },
 ]
+
+function tickShape(variant: TickVariant, rand: Random): Stroke {
+  const down = wobble(variant.down, rand, 0.05, 0)
+  const angle = radians(variant.angle + jitter(rand) * 5)
+  const length = variant.length * (1 + jitter(rand) * 0.1)
+  const bend = variant.bend * (0.5 + rand())
+  // Up-stroke direction (y down) and the outward side: its right, the lower right.
+  const dir = [Math.cos(angle), -Math.sin(angle)] as const
+  const out = [Math.sin(angle), Math.cos(angle)] as const
+  const up: PenPoint[] = []
+  for (let i = 1; i <= 6; i++) {
+    const t = i / 6
+    const offset = bend * length * t * t
+    up.push([dir[0] * length * t + out[0] * offset, dir[1] * length * t + out[1] * offset, lerp(0.95, 0.04, t ** 1.4)])
+  }
+  return spline([...down, [0, 0, 0.95], ...up])
+}
 
 /** Cross variants in a unit square: two strokes each, with where the pen presses and lifts. */
 const CROSSES: readonly (readonly (readonly PenPoint[])[])[] = [
@@ -160,8 +186,10 @@ const CROSSES: readonly (readonly (readonly PenPoint[])[])[] = [
 ]
 
 export function tickStrokes(height: number, at: { left?: number; cx?: number; cy: number }, rand: Random): Stroke[] {
-  const keys = TICKS[Math.floor(rand() * TICKS.length)]!
-  return fit([spline(wobble(keys, rand, 0.06, radians(jitter(rand) * 7)))], height * (1 + jitter(rand) * 0.12), at)
+  const variant = TICKS[Math.floor(rand() * TICKS.length)]!
+  const tilt = radians(jitter(rand) * 5)
+  const turned = tickShape(variant, rand).map(([x, y, p]): PenPoint => [x * Math.cos(tilt) - y * Math.sin(tilt), x * Math.sin(tilt) + y * Math.cos(tilt), p])
+  return fit([turned], height * (1 + jitter(rand) * 0.12), at)
 }
 
 /** A cross of about `size` px with its left edge at `left`. */

@@ -36,7 +36,8 @@ const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ?
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
   createCanvas: (w, h) => createCanvas(w, h) as unknown as Canvas,
-  encode: async (canvas, format) => (await (canvas as unknown as { encode(f: string, q?: number): Promise<Buffer> }).encode(format, 95)).toString("base64"),
+  encode: async (canvas, format, quality = 0.92) =>
+    (await (canvas as unknown as { encode(f: string, q?: number): Promise<Buffer> }).encode(format, Math.round(quality * 100))).toString("base64"),
 }
 
 async function solve(run: string, maxScore: number, variant: Variant) {

@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from "vitest"
+
+import { createSolver, type Canvas, type CanvasContext, type Platform } from "./solver"
+
+function mockPlatform(): { platform: Platform; encodedFormats: string[] } {
+  const encodedFormats: string[] = []
+  const makeCanvas = (width: number, height: number): Canvas => {
+    const ctx: CanvasContext = {
+      canvas: { width, height },
+      save() {},
+      restore() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      ellipse() {},
+      closePath() {},
+      fill() {},
+      stroke() {},
+      fillRect() {},
+      fillText() {},
+      measureText: (t: string) => ({ width: t.length * 10 }),
+      translate() {},
+      rotate() {},
+      setTransform() {},
+      drawImage() {},
+      getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      lineWidth: 2,
+      lineCap: "round",
+      lineJoin: "round",
+      strokeStyle: "",
+      fillStyle: "",
+      globalAlpha: 1,
+      font: "",
+      textAlign: "left",
+      textBaseline: "middle",
+    }
+    return { width, height, getContext: () => ctx }
+  }
+  return {
+    encodedFormats,
+    platform: {
+      createCanvas: makeCanvas,
+      encode: async (_canvas, format, quality) => {
+        encodedFormats.push(`${format}:${quality ?? "default"}`)
+        return "AA=="
+      },
+    },
+  }
+}
+
+describe("createSolver", () => {
+  it("puts the static reference prefix first and encodes pages as JPEG", async () => {
+    const { platform, encodedFormats } = mockPlatform()
+    const solver = createSolver({ platform, pages: [{ width: 400, height: 600 }] })
+    const blocks = await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 10 })
+    expect(blocks[0]).toMatchObject({ type: "text" })
+    expect((blocks[0] as { text: string }).text).not.toContain("1 page")
+    expect(blocks[1]).toEqual({ type: "image", mimeType: "image/png", data: "REF" })
+    expect(blocks[3]).toEqual({ type: "image", mimeType: "image/jpeg", data: "AA==" })
+    expect(encodedFormats).toEqual(["jpeg:0.82"])
+  })
+
+  it("returns compact text from annotate by default and an image only when preview=true", async () => {
+    const { platform } = mockPlatform()
+    const solver = createSolver({ platform, pages: [{ width: 400, height: 600 }] })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const compact = await annotate.execute({ page: 1, marks: [{ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 50 }, text: "2" }] } as never)
+    expect(typeof compact).toBe("string")
+    const visual = await annotate.execute({ page: 1, marks: [{ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 50 }, text: "2" }], preview: true } as never)
+    expect(visual).toMatchObject({ type: "libfx.tool-result", images: [{ mimeType: "image/jpeg" }] })
+  })
+
+  it("rejects finish when score marks disagree with finish.marks or marks are out of range", async () => {
+    const { platform } = mockPlatform()
+    const onFinish = vi.fn()
+    const solver = createSolver({ platform, pages: [{ width: 400, height: 600 }], onFinish })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const finish = solver.tools.find((t) => t.name === "finish")!
+
+    // No marks placed yet (and not flagged blank)
+    const noMarks = await finish.execute({ marks: 2.5, summary: "ok", confidence: 0.9, flags: [] } as never)
+    expect(String(noMarks)).toContain("Error: no marks")
+    expect(solver.result()).toBeNull()
+
+    // Score marks sum to 2.5 but finish.marks is 2
+    await annotate.execute({
+      page: 1,
+      marks: [
+        { kind: "score", box: { x1: 10, y1: 10, x2: 50, y2: 50 }, text: "1.5" },
+        { kind: "score", box: { x1: 10, y1: 60, x2: 50, y2: 90 }, text: "1" },
+      ],
+    } as never)
+    const mismatch = await finish.execute({ marks: 2, summary: "ok", confidence: 0.9, flags: [] } as never)
+    expect(String(mismatch)).toContain("do not match finish.marks")
+    expect(solver.result()).toBeNull()
+
+    // Out of range
+    const over = await finish.execute({ marks: 3, summary: "ok", confidence: 0.9, flags: [] } as never)
+    expect(String(over)).toContain("must be between 0 and 2.5")
+    expect(solver.result()).toBeNull()
+
+    // Consistent total succeeds
+    const ok = await finish.execute({ marks: 2.5, summary: "ok", confidence: 0.9, flags: [] } as never)
+    expect(ok).toBe("Recorded.")
+    expect(solver.result()?.marks).toBe(2.5)
+  })
+})

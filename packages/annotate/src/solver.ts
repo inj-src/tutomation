@@ -31,9 +31,14 @@ export interface CanvasContext extends Ctx2D {
 
 export interface Platform {
   createCanvas(width: number, height: number): Canvas
-  /** Base64 of the canvas as PNG (for the model) or JPEG (for the portal). */
-  encode(canvas: Canvas, format: "png" | "jpeg"): Promise<string>
+  /** Base64 of the canvas as PNG or JPEG (quality 0–1 for JPEG, defaults to 0.92). */
+  encode(canvas: Canvas, format: "png" | "jpeg", quality?: number): Promise<string>
 }
+
+/** Images sent to the model use JPEG (5–6× smaller than lossless PNG, preventing libfx image eviction). */
+const MODEL_JPEG_QUALITY = 0.82
+/** A placed score/comment covering more ink pixels than this triggers an automatic visual preview. */
+const HEAVY_INK_OVERLAP = 80
 
 export interface SolverOptions {
   /** Tighten marks to the student's ink. */
@@ -87,6 +92,7 @@ export function createSolver(input: {
   const options = input.options ?? DEFAULT_SOLVER_OPTIONS
   const pages: Page[] = input.pages.map((image) => ({ image, rotation: 0, marks: [] }))
   let result: SolverResult | null = null
+  let maxMarks: number | undefined
 
   const pageOf = (n: unknown) => {
     const page = pages[Number(n) - 1]
@@ -140,7 +146,7 @@ export function createSolver(input: {
   const image = async (text: string, canvas: Canvas): Promise<ImageResult> => ({
     type: "libfx.tool-result",
     text,
-    images: [{ type: "image", mimeType: "image/png", data: await platform.encode(canvas, "png") }],
+    images: [{ type: "image", mimeType: "image/jpeg", data: await platform.encode(canvas, "jpeg", MODEL_JPEG_QUALITY) }],
   })
 
   const tools = [
@@ -176,9 +182,8 @@ export function createSolver(input: {
     },
     {
       name: "annotate",
-      description: options.previewGrid
-        ? "Sets all marks for one page, replacing earlier marks on it, and returns the page with the marks drawn and the grid."
-        : "Sets all marks for one page, replacing earlier marks on it, and returns the page exactly as it will be submitted.",
+      description:
+        "Sets all marks for one page, replacing earlier marks on it. Ink-snapping and blank-space placement run automatically. Set preview=true only when you want the rendered page image back to visually check a crowded layout.",
       inputSchema: {
         type: "object",
         properties: {
@@ -192,16 +197,28 @@ export function createSolver(input: {
               additionalProperties: false,
             },
           },
+          preview: { type: "boolean" },
         },
         required: ["page", "marks"],
         additionalProperties: false,
       },
-      idempotent: true,
-      async execute({ page: n, marks }: { page: number; marks: Mark[] }) {
+      idempotent: false,
+      async execute({ page: n, marks, preview = false }: { page: number; marks: Mark[]; preview?: boolean }) {
         const page = pageOf(n)
         page.marks = marks
-        const { canvas } = rendered(page)
-        return image(`Page ${n}: ${marks.length} marks. Check that each sits on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
+        const { canvas, placed } = rendered(page)
+        const snappable = placed.filter((p) => ["underline", "circle", "tick", "cross"].includes(p.mark.kind))
+        const snapped = snappable.filter((p) => p.snapped).length
+        const crowded = placed.filter((p) => (p.textInk ?? 0) > HEAVY_INK_OVERLAP)
+        const note = [
+          `Page ${n}: ${marks.length} marks placed`,
+          ...(snappable.length ? [`(${snapped}/${snappable.length} snapped to ink)`] : []),
+          ...(crowded.length ? [`— warning: ${crowded.length} text mark(s) overlapped writing`] : []),
+        ].join(" ")
+        if (preview || crowded.length > 0) {
+          return image(`${note}. Check that each sits cleanly on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
+        }
+        return `${note}.`
       },
     },
     {
@@ -213,8 +230,22 @@ export function createSolver(input: {
         required: ["marks", "summary", "confidence", "flags"],
         additionalProperties: false,
       },
-      idempotent: true,
+      idempotent: false,
       execute(input: SolverResult) {
+        if (maxMarks !== undefined && (input.marks < 0 || input.marks > maxMarks)) {
+          return `Error: marks (${input.marks}) must be between 0 and ${maxMarks}. Fix and call finish again.`
+        }
+        const totalMarksCount = pages.reduce((n, p) => n + p.marks.length, 0)
+        if (totalMarksCount === 0 && !input.flags.includes("blank")) {
+          return "Error: no marks placed on any page. Annotate at least one page before calling finish."
+        }
+        const scores = pages.flatMap((p) => p.marks.filter((m) => m.kind === "score").map((m) => Number(m.text))).filter(Number.isFinite)
+        if (scores.length > 0) {
+          const sum = +scores.reduce((a, b) => a + b, 0).toFixed(2)
+          if (Math.abs(sum - input.marks) > 0.01) {
+            return `Error: your score marks on the pages (${scores.join(" + ")} = ${sum}) do not match finish.marks (${input.marks}). Fix the score marks or total and call finish again.`
+          }
+        }
         result = input
         // Let the tool call complete first, then the host may end the turn.
         if (input && onFinish) setTimeout(onFinish, 0)
@@ -227,20 +258,24 @@ export function createSolver(input: {
     tools,
     instructions: SOLVER_INSTRUCTIONS,
 
-    /** The first prompt: the reference image, then every page with the grid. */
+    /** The first prompt: static per-question prefix (maxMarks + reference) first for prompt caching, then pages as JPEG. */
     async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string }) {
-      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE), "png")))
+      maxMarks = input.maxMarks
+      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE), "jpeg", MODEL_JPEG_QUALITY)))
       return [
         {
           type: "text" as const,
+          text: `Maximum marks for this question: ${input.maxMarks}. Image 1 is the question and sample answer.`,
+        },
+        { type: "image" as const, mimeType: input.referenceMimeType, data: input.reference },
+        {
+          type: "text" as const,
           text: [
-            `Maximum marks for this question: ${input.maxMarks}. The script has ${pages.length} page(s).`,
-            `Image 1 is the question and sample answer; then pages 1 to ${pages.length}.`,
+            `The script has ${pages.length} page(s): pages 1 to ${pages.length} follow as images 2 to ${pages.length + 1}.`,
             ...(input.note ? [`The teacher reviewed an earlier attempt and says: "${input.note}". Take this into account.`] : []),
           ].join(" "),
         },
-        { type: "image" as const, mimeType: input.referenceMimeType, data: input.reference },
-        ...pageImages.map((data) => ({ type: "image" as const, mimeType: "image/png", data })),
+        ...pageImages.map((data) => ({ type: "image" as const, mimeType: "image/jpeg", data })),
       ]
     },
 

@@ -91,7 +91,7 @@ export type Request =
   | { type: "entries"; href: string }
   | { type: "running" }
   | { type: "release" }
-  | { type: "read-evaluation" }
+  | { type: "read-evaluation"; includeReference?: boolean }
   | { type: "hide-reference" }
   | { type: "viewport" }
   | { type: "scroll-to"; y: number }

@@ -54,7 +54,7 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
     case "release":
       return release()
     case "read-evaluation":
-      return readEvaluation()
+      return readEvaluation(message.includeReference ?? true)
     case "hide-reference":
       hideReference()
       return null
@@ -197,16 +197,19 @@ async function release() {
 }
 
 /** What was changed to photograph the reference, so `hide-reference` can put it back. */
-let shownReference: { answer: HTMLElement | null; display: string; hidden: { el: HTMLElement; visibility: string }[] } | null = null
+let shownReference: { button: HTMLElement | null; clicked: boolean; answer: HTMLElement | null; display: string; hidden: { el: HTMLElement; visibility: string }[] } | null = null
 
 function hideReference() {
   if (!shownReference) return
+  if (shownReference.clicked && shownReference.button && shownReference.answer && getComputedStyle(shownReference.answer).display !== "none") {
+    shownReference.button.click()
+  }
   if (shownReference.answer) shownReference.answer.style.display = shownReference.display
   for (const { el, visibility } of shownReference.hidden) el.style.visibility = visibility
   shownReference = null
 }
 
-async function readEvaluation(): Promise<Evaluation> {
+async function readEvaluation(includeReference = true): Promise<Evaluation> {
   const form = document.querySelector<HTMLFormElement>("#ExamSaqQuestionDisplayForm, #ExamOnlineWrittenQuestionDisplayForm")
   if (!form) throw new Error("This tab is not an open evaluation page.")
   const field = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | null)?.value ?? ""
@@ -230,7 +233,7 @@ async function readEvaluation(): Promise<Evaluation> {
     evaluationStartTime: field("EvaluationStartTime"),
     totalPendingCount: Number(field("TotalPendingCount")),
     imageUrls,
-    referenceRect: await showReference(),
+    referenceRect: includeReference ? await showReference() : null,
     redirectMsg: new URLSearchParams(location.search).get("redirectMsg"),
   }
 }
@@ -246,21 +249,32 @@ const viewport = (): Viewport => ({
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
- * Shows the sample answer, waits for its layout to settle (MathJax formulas
- * typeset after it appears), hides anything that would cover it in a
- * full-page screenshot, and returns the question + sample answer area in
- * document pixels.
+ * Shows the sample answer by clicking `#SampleAns` (so the portal's own handler
+ * and MathJax typesetting run, instead of revealing empty hidden containers),
+ * waits for images and layout to settle, hides overlapping chrome, and returns
+ * the question + sample answer area in document pixels.
  */
 async function showReference(): Promise<Rect | null> {
-  const button = document.querySelector("#SampleAns")
+  const button = document.querySelector<HTMLElement>("#SampleAns")
   const header = button?.closest("thead") ?? button?.closest("table")
   const answer = document.querySelector<HTMLElement>("#toggleCE")
   if (!header) return null
   hideReference()
-  shownReference = { answer, display: answer?.style.display ?? "", hidden: [] }
-  if (answer && getComputedStyle(answer).display === "none") answer.style.display = "block"
+  let clicked = false
+  const prevDisplay = answer?.style.display ?? ""
+  if (answer && getComputedStyle(answer).display === "none") {
+    button?.click()
+    await frame()
+    if (getComputedStyle(answer).display !== "none") {
+      clicked = true
+    } else {
+      answer.style.display = "block"
+    }
+  }
+  shownReference = { button, clicked, answer, display: prevDisplay, hidden: [] }
 
   const parts: Element[] = answer ? [header, answer] : [header]
+  const imgsLoaded = () => parts.every((p) => [...p.querySelectorAll("img")].every((img) => img.complete))
   const measure = (): Rect => {
     const rects = parts.map((el) => el.getBoundingClientRect())
     const left = Math.min(...rects.map((r) => r.left))
@@ -269,13 +283,13 @@ async function showReference(): Promise<Rect | null> {
     const bottom = Math.max(...rects.map((r) => r.bottom))
     return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
   }
-  // Settled = the same height three checks in a row (up to 3 s).
+  // Settled = images loaded and the same height twice in a row (up to 3 s).
   let rect = measure()
-  for (let stable = 0, tries = 0; stable < 3 && tries < 20; tries++) {
+  for (let stable = 0, tries = 0; stable < 2 && tries < 30; tries++) {
     await frame()
-    await sleep(150)
+    await sleep(100)
     const next = measure()
-    stable = Math.abs(next.height - rect.height) < 1 ? stable + 1 : 0
+    stable = imgsLoaded() && Math.abs(next.height - rect.height) < 1 ? stable + 1 : 0
     rect = next
   }
 

@@ -26,8 +26,8 @@ const MAX_PAGES = 7
 /** The browser's OffscreenCanvas as the solver's canvas platform. */
 const platform: Platform = {
   createCanvas: (width, height) => new OffscreenCanvas(width, height) as unknown as Canvas,
-  async encode(canvas, format) {
-    const blob = await (canvas as unknown as OffscreenCanvas).convertToBlob({ type: `image/${format}`, quality: 0.95 })
+  async encode(canvas, format, quality = 0.92) {
+    const blob = await (canvas as unknown as OffscreenCanvas).convertToBlob({ type: `image/${format}`, quality })
     return toBase64(new Uint8Array(await blob.arrayBuffer()))
   },
 }

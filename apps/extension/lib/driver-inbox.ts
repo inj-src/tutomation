@@ -16,7 +16,7 @@ let idleSince = Date.now()
 let timer: ReturnType<typeof setTimeout> | null = null
 
 /** How long the driver must have been idle before a message is typed in. */
-const IDLE_MS = 1_500
+const IDLE_MS = 500
 
 /** Brackets a model request or a command: the driver is busy while any is open. */
 export function driverBusy(): () => void {

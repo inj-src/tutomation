@@ -8,11 +8,11 @@ import { driverBusy } from "./driver-inbox"
 import { freshCredentials } from "./chatgpt-auth"
 
 /**
- * The driver only navigates and decides, so it is pinned to the fast model:
- * whatever fx asks for (including a model remembered from `/model`), every
- * request through this bridge runs on it. The solver does not use the bridge.
+ * The driver only navigates and runs a fixed command loop, so it is pinned to
+ * the fast model at low effort: whatever fx asks for (including a model
+ * remembered from `/model`), every request through this bridge runs on it.
  */
-export const DRIVER_MODEL = { id: "gpt-6-luna", effort: "medium" } as const
+export const DRIVER_MODEL = { id: "gpt-6-luna", effort: "low" } as const
 
 /**
  * fx's WebAssembly terminal only speaks the AI Gateway protocol. This `fetch`

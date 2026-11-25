@@ -25,6 +25,8 @@ const state = {
   entries: new Map<number, Entry[]>(),
   open: null as OpenScript | null,
   skipped: new Map<string, string>(),
+  /** Question + sample answer PNG cached by stable `evaluation.key`, so scripts 2..N skip scroll-capture. */
+  references: new Map<string, Uint8Array>(),
 }
 
 /** The open script, for `solve` and `submit` later. */
@@ -118,8 +120,7 @@ export const navigateCommand = guarded("navigate", async (args) => {
   const page = await ask(tab.id, { type: "page" })
   if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
   if (page.kind !== "evaluation") return fail(`The portal did not open a script; the tab is at ${page.url}`)
-  const evaluation = await ask(tab.id, { type: "read-evaluation" })
-  await ask(tab.id, { type: "hide-reference" })
+  const evaluation = await ask(tab.id, { type: "read-evaluation", includeReference: false })
   if (evaluation.key !== entry.key) return fail(`The portal opened a different question (${evaluation.key}) than asked (${entry.key}).`)
   state.open = { evaluation }
   const skippedFor = state.skipped.get(evaluation.id)
@@ -133,48 +134,117 @@ export const navigateCommand = guarded("navigate", async (args) => {
   ])
 })
 
-export const scrapeCommand = guarded("scrape", async (_args, fs) => {
+async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false) {
+  // First read without showing the reference so we can check the per-question reference cache.
+  const meta = await ask(tabId, { type: "read-evaluation", includeReference: false })
+  if (!meta.imageUrls.length) throw new Error("The open script has no student images.")
+
+  let reference = refreshReference ? null : (state.references.get(meta.key) ?? null)
+  let referenceCached = reference !== null
+  // Start downloading student pages in parallel with any reference screenshot capture.
+  const downloadsPromise = Promise.all(meta.imageUrls.map((url) => download(url)))
+  if (!reference) {
+    const withRef = await ask(tabId, { type: "read-evaluation", includeReference: true })
+    try {
+      if (withRef.referenceRect) reference = await captureRegion(tabId, withRef.referenceRect)
+    } finally {
+      await ask(tabId, { type: "hide-reference" })
+    }
+    if (!reference) throw new Error("Could not find the question and sample answer on the page.")
+    state.references.set(meta.key, reference)
+    referenceCached = false
+  }
+  const downloaded = await downloadsPromise
+
+  const dir = `/run/${meta.id}`
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(`${dir}/reference.png`, reference)
+  const pages: string[] = []
+  await Promise.all(
+    downloaded.map(async (image, i) => {
+      const path = `${dir}/page-${i + 1}.${image.mimeType === "image/png" ? "png" : "jpg"}`
+      await fs.writeFile(path, image.bytes)
+      pages[i] = path
+    }),
+  )
+  const elapsed = secondsSince(meta.evaluationStartTime)
+  await fs.writeFile(
+    `${dir}/script.json`,
+    JSON.stringify(
+      { id: meta.id, entry: meta.key, flow: meta.flow, maxMarks: meta.marksPerQuestion, startedAt: meta.evaluationStartTime, reference: `${dir}/reference.png`, pages },
+      null,
+      2,
+    ),
+  )
+  state.open = { evaluation: meta, dir }
+  return { evaluation: meta, dir, pages, elapsed, referenceCached }
+}
+
+export const scrapeCommand = guarded("scrape", async (args, fs) => {
   const tab = await portalTab()
   const page = await ask(tab.id, { type: "page" })
   if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
   if (page.kind !== "evaluation") return fail("No script is open in the Udvash tab. Use `navigate` to open one.")
 
-  const evaluation = await ask(tab.id, { type: "read-evaluation" })
-  let reference: Uint8Array | null = null
-  try {
-    if (evaluation.referenceRect) reference = await captureRegion(tab.id, evaluation.referenceRect)
-  } finally {
-    await ask(tab.id, { type: "hide-reference" })
-  }
-  if (!reference) return fail("Could not find the question and sample answer on the page.")
-  if (!evaluation.imageUrls.length) return fail("The open script has no student images.")
-
-  const dir = `/run/${evaluation.id}`
-  await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(`${dir}/reference.png`, reference)
-  const pages: string[] = []
-  for (const [i, url] of evaluation.imageUrls.entries()) {
-    const image = await download(url)
-    const path = `${dir}/page-${i + 1}.${image.mimeType === "image/png" ? "png" : "jpg"}`
-    await fs.writeFile(path, image.bytes)
-    pages.push(path)
-  }
-  const elapsed = secondsSince(evaluation.evaluationStartTime)
-  await fs.writeFile(
-    `${dir}/script.json`,
-    JSON.stringify(
-      { id: evaluation.id, entry: evaluation.key, flow: evaluation.flow, maxMarks: evaluation.marksPerQuestion, startedAt: evaluation.evaluationStartTime, reference: `${dir}/reference.png`, pages },
-      null,
-      2,
-    ),
-  )
-  state.open = { evaluation, dir }
+  const refresh = args.includes("--refresh-ref")
+  const { evaluation, dir, pages, elapsed, referenceCached } = await scrapeOpenTab(tab.id, fs, refresh)
   return ok([
     `Script ${evaluation.id} (${evaluation.flow}), max marks ${evaluation.marksPerQuestion}, opened ${elapsed === null ? "at an unknown time" : `${elapsed}s ago`}.`,
-    `Question and sample answer: ${dir}/reference.png`,
+    `Question and sample answer: ${dir}/reference.png${referenceCached ? " (cached)" : ""}`,
     `Student pages: ${pages.join(", ")}`,
     `Details: ${dir}/script.json`,
   ])
+})
+
+/** Compound command: open the next script for `<category> <question>`, scrape (using cached reference), and start `solve` in one turn. */
+export const gradeCommand = guarded("grade", async (args, fs) => {
+  const [categoryArg, entryArg] = args
+  if (!categoryArg || !entryArg) return fail("Usage: grade <category> <question>")
+  const tab = await portalTab()
+  const categoryIndex = Number(categoryArg)
+  const category = pick(state.categories ?? (await loadCategories(tab.id)), categoryArg, "category")
+  if (category.flow !== "saq") return fail("Only SAQ categories are supported so far; pick an SAQ category.")
+  const entry = pick(state.entries.get(categoryIndex), entryArg, "question")
+
+  const running = await ask(tab.id, { type: "running" })
+  if (running && running.key !== entry.key) {
+    return fail(`Another script is running on this account (${running.key}). If it should be abandoned, run \`release\` first; otherwise finish it.`)
+  }
+
+  const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
+  await goTo(tab.id, url)
+  const page = await ask(tab.id, { type: "page" })
+  if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
+  if (page.kind !== "evaluation") return fail(`The portal did not open a script; the tab is at ${page.url}`)
+
+  const meta = await ask(tab.id, { type: "read-evaluation", includeReference: false })
+  if (meta.key !== entry.key) return fail(`The portal opened a different question (${meta.key}) than asked (${entry.key}).`)
+  state.open = { evaluation: meta }
+  const skippedFor = state.skipped.get(meta.id)
+  if (skippedFor) {
+    return ok([
+      `Opened script ${meta.id}: ${entry.label}, ${entry.subject}.`,
+      `This script was skipped earlier this session (${skippedFor}). Move on to another question instead of retrying it.`,
+    ])
+  }
+
+  const { evaluation, dir } = await scrapeOpenTab(tab.id, fs)
+  const max = evaluation.marksPerQuestion
+  if (await fs.exists(`${dir}/solution.json`)) {
+    const saved = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as { result: { marks: number; confidence: number; summary: string } }
+    return ok([`Already solved script ${evaluation.id}: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}. ${saved.result.summary}`, "Next: `submit`."])
+  }
+
+  return outlast(
+    `solve:${evaluation.id}:`,
+    (signal) => runSolve({ open: { evaluation, dir }, note: undefined, fs, signal }),
+    () =>
+      ok([
+        `Opened & scraped script ${evaluation.id} (${entry.label}); grading is still running (${activity.current() ?? "starting"}).`,
+        "End your turn now. The result will arrive as a [tutomation] message; continue from it. Do not open another script meanwhile.",
+      ]),
+    (outcome) => tellDriver(lateText(`Grading script ${evaluation.id}`, outcome)),
+  )
 })
 
 export const releaseCommand = guarded("release", async () => {

@@ -1,7 +1,7 @@
 import { Bash, defineCommand } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
-import { logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, submitCommand } from "./commands"
+import { gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, submitCommand } from "./commands"
 import { driverBusy } from "./driver-inbox"
 import { setCommandDeadline } from "./jobs"
 
@@ -26,8 +26,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 | \`navigate\` | numbered list of categories with pending scripts |
 | \`navigate <c>\` | numbered questions of category \`c\` |
 | \`navigate <c> <q>\` | opens the next script of question \`q\` in the teacher's tab |
+| \`grade <c> <q>\` | opens the next script of question \`q\`, scrapes it (reusing the cached reference), and grades it in one step |
 | \`scrape\` | saves the open script's question/sample answer and pages under \`/run/<id>/\` |
-| \`solve\` | grades the scraped script with a separate solver (1–3 minutes); prints marks, confidence and a summary |
+| \`solve\` | grades the scraped script with a separate solver; prints marks, confidence and a summary |
 | \`solve --note "<text>"\` | grades it again, taking the teacher's note into account |
 | \`submit\` | shows the teacher the review dialog in the portal tab and waits for Approve, Re-solve or Skip. **Submitting is a stub for now: Approve sends nothing to the portal.** |
 | \`log [n]\` | the last \`n\` review decisions |
@@ -38,13 +39,12 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 
 ## Loop
 
-1. \`navigate\` → pick a category → pick a question → \`navigate <c> <q>\`.
-2. \`scrape\`.
-3. \`solve\`. If it prints STOP, tell the teacher why and wait.
-4. \`submit\` and follow what it prints: after an approval, STOP (submitting is
+1. \`navigate\` → pick a category → \`navigate <c>\` → pick a question.
+2. \`grade <c> <q>\` (opens, scrapes, and solves in one step). If it prints STOP, tell the teacher why and wait.
+3. \`submit\` and follow what it prints: after an approval, STOP (submitting is
    not enabled yet); after "graded again", run the \`solve --note\` it gives; after
    a skip, move on.
-5. Repeat with the same question while it has pending scripts.
+4. Repeat \`grade <c> <q>\` while it has pending scripts.
 
 ## Rules
 
@@ -100,6 +100,7 @@ export function createWorkspace(): FxWorkspace {
     customCommands: [
       statusCommand,
       navigateCommand,
+      gradeCommand,
       scrapeCommand,
       solveCommand,
       submitCommand,

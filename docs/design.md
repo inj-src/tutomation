@@ -163,13 +163,31 @@ Kept until the prototype shows a winner:
 Carried over from v1, to be refined later:
 
 - numbers written as `01`, not `1`;
-- comments are in the language the student answered in (Bangla answers get Bangla
-  comments), specific about what is wrong or missing (usually 2–6 words, up to ~12),
-  attached to the student's own lines, and wrapped when long;
+- comments are in the script's version, the language the question is printed in
+  (a Bangla-version script gets Bangla comments even where the student wrote only
+  formulas), specific about what is wrong or missing (usually 2–6 words, up to ~12),
+  attached to the student's own lines, and wrapped when long; they may copy wording
+  from the sample answer or quote the student;
+- process right, result wrong (a calculation slip, a misspelt name): the process
+  keeps its marks; only the result loses them;
 - underline wrong lines or portions, circle wrong words or formulas, tick
   correct portions where useful; mix freely.
 - a part left unanswered gets only its `00`: no comment or cross, since there is
   no writing to correct.
+
+Udvash's rules for answers rejected on sight (`packages/annotate/src/rules.ts`
+holds the exact comments, and `finish` checks them word for word):
+
+| Case | Marks | Comment | Flag |
+| --- | --- | --- | --- |
+| Answer to another question | `strike`, 00 | in-branch: "প্রশ্নের ক্রমানুসারে উত্তর করবে"; online: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে" | `wrong-question` |
+| PDF, screenshot, typed answer, picture | `strike`, 00 | "প্রশ্নের লিখিত উত্তরপত্র আপলোড করবে" / "The answers should be handwritten." | `not-handwritten` |
+| Completely irrelevant picture or writing | `strike`, 00 | "অপ্রাসঙ্গিক" / "Irrelevant" | `irrelevant` |
+| Page in one flat colour (upload fault) | 00 if no page can be graded | "Please Contact with-01313368707/01713236955" | `upload-error` |
+
+The flat-colour page is found in code (`isSingleColour`), not by the model:
+the comment is placed for it, and the solver is told to leave that page alone.
+SAQ scripts count as in-branch (scanned paper), online-written as phone photos.
 
 ## Approval and submit
 

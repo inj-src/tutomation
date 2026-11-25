@@ -290,3 +290,34 @@ function boxSum(sum: ArrayLike<number>, w: number, box: Rect) {
   const s = w + 1
   return sum[box.y2 * s + box.x2]! - sum[box.y1 * s + box.x2]! - sum[box.y2 * s + box.x1]! + sum[box.y1 * s + box.x1]!
 }
+
+/**
+ * True when a page is one flat colour (an upload fault: a green or black
+ * frame instead of the photo). A photo of blank white paper is not counted:
+ * it is a blank answer, which the solver grades as such.
+ */
+export function isSingleColour(pixels: Pixels): boolean {
+  const { width, height, data } = pixels
+  const total = width * height
+  if (!total) return false
+  const stride = Math.max(1, Math.floor(total / 20000))
+  const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)]
+  let n = 0
+  for (let i = 0; i < total; i += stride, n++) for (let c = 0; c < 3; c++) hist[c]![data[i * 4 + c]!]!++
+  const median = hist.map((h) => {
+    let seen = 0
+    for (let v = 0; v < 256; v++) if ((seen += h[v]!) * 2 >= n) return v
+    return 255
+  })
+  if (Math.min(...median) > 200) return false
+  // Real pages measured (2026-11-25): at most 96% of pixels within 12 of the median colour,
+  // and at least 1.3% far from it (writing, ruled lines). A flat upload: 100% and 0%.
+  let near = 0
+  let far = 0
+  for (let i = 0; i < total; i += stride) {
+    const d = Math.max(...[0, 1, 2].map((c) => Math.abs(data[i * 4 + c]! - median[c]!)))
+    if (d <= 12) near++
+    if (d > 64) far++
+  }
+  return near >= n * 0.99 && far <= n * 0.002
+}

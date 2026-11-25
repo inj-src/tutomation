@@ -13,6 +13,7 @@ import { createCanvas, loadImage } from "@napi-rs/canvas"
 import { createFxAgent } from "libfx/node"
 
 import { parseSolverModel, solverModelName, solverProvider, type SolverModel } from "../src/models"
+import type { ScriptFlow } from "../src/rules"
 import { createSolver, type Canvas, type Platform, type SolverOptions } from "../src/solver"
 import { cliproxyKey } from "./cliproxy-auth"
 import { loadCodexCredentials, saveCodexCredentials } from "./codex-auth"
@@ -40,7 +41,7 @@ const platform: Platform = {
     (await (canvas as unknown as { encode(f: string, q?: number): Promise<Buffer> }).encode(format, Math.round(quality * 100))).toString("base64"),
 }
 
-async function solve(run: string, maxScore: number, variant: Variant) {
+async function solve(run: string, maxScore: number, variant: Variant, flow?: ScriptFlow) {
   const dir = join(RUNS, run)
   const files = (await readdir(dir)).filter((f) => /^student-script-original-\d+\.png$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)![0]) - parseInt(b.match(/\d+/)![0]))
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
@@ -60,7 +61,7 @@ async function solve(run: string, maxScore: number, variant: Variant) {
 
   const started = Date.now()
   let toolCalls = 0
-  const turn = agent.session().prompt(await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore }), { signal: finished.signal })
+  const turn = agent.session().prompt(await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore, flow }), { signal: finished.signal })
   try {
     for await (const event of turn) {
       if (event.type === "tool_start") toolCalls++
@@ -119,8 +120,8 @@ for (const spec of args.models.split(",")) {
 }
 
 for (const run of byScript.values()) {
-  const { maxScore } = JSON.parse(await readFile(join(RUNS, run, "metadata.json"), "utf8")) as { maxScore: number }
-  const results = await Promise.allSettled(variants.map((v) => solve(run, maxScore, v)))
+  const { maxScore, flow } = JSON.parse(await readFile(join(RUNS, run, "metadata.json"), "utf8")) as { maxScore: number; flow?: ScriptFlow }
+  const results = await Promise.allSettled(variants.map((v) => solve(run, maxScore, v, flow)))
   for (const [i, r] of results.entries()) {
     const name = `${run} ${variantName(variants[i]!)}`
     if (r.status === "rejected") console.log(`✗ ${name}: ${r.reason}`)

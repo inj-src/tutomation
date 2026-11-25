@@ -102,3 +102,16 @@ describe("scale", () => {
     expect(heightOf(457, 131)).toBeLessThan(heightOf(800, 600) * 0.6)
   })
 })
+
+describe("strike", () => {
+  it("runs one stroke corner to corner across the answer", () => {
+    const w = 800
+    const h = 600
+    const ink = inkMap({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) })
+    const [p] = placeMarks(mockCtx(w, h), ink, [{ kind: "strike", box: { x1: 10, y1: 10, x2: 90, y2: 90 } }], { snap: true })
+    expect(p!.strokes).toHaveLength(1)
+    const b = bounds(p!.strokes!)
+    expect(b.x2 - b.x1).toBeGreaterThan(w * 0.6)
+    expect(b.y2 - b.y1).toBeGreaterThan(h * 0.6)
+  })
+})

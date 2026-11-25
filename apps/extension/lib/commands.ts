@@ -314,6 +314,7 @@ async function runSolve({ open, note, fs, signal }: { open: Required<OpenScript>
   const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
   const output = await solveScript({
     scriptId: open.evaluation.id,
+    flow: open.evaluation.flow,
     maxMarks: max,
     reference: { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) },
     pages: await Promise.all(script.pages.map(async (path) => ({ bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) }))),

@@ -1,5 +1,5 @@
 import { blankSpot, inkIn, overlapArea, scoreSpot, snapToInk, type InkMap } from "./ink"
-import { bounds, crossStrokes, ink, ovalStroke, seeded, seedOf, tickStrokes, underlineStroke, type Stroke } from "./pen"
+import { bounds, crossStrokes, ink, ovalStroke, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
 const RED = "rgb(214, 28, 28)"
@@ -131,6 +131,10 @@ function strokesFor(mark: Mark, box: Rect, k: number, width: number, height: num
       raw = tickStrokes(size, { cx: (box.x1 + box.x2) / 2, cy }, rand)
       break
     }
+    case "strike":
+      // Struck through in one stroke: the answer earns nothing (see rules.ts).
+      raw = strikeStroke(box, rand)
+      break
     case "cross":
       raw = crossStrokes(Math.min(Math.max(h, 18 * k), 40 * k) * 0.75, box.x2 + pen * 2, cy, rand)
       break
@@ -182,7 +186,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   const gap = Math.max(3, Math.round(7 * k))
   const placed = marks.map((mark): PlacedMark => {
     const target = toPx(mark.box, width, height)
-    // Marks about a whole part (correct, score) or placed in blank space (comment) are not snapped.
+    // Marks about a whole part (correct, strike, score) or placed in blank space (comment) are not snapped.
     const { box, snapped } =
       options.snap && SNAPPED.has(mark.kind) ? snapToInk(ink, target, margin) : { box: target, snapped: false }
     return { mark, box, snapped }
@@ -248,7 +252,7 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
   const step = lineHeight(k)
   for (const { mark, strokes, textBox, lines } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
-    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" ? 1.45 : 1.05))
+    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : 1.05))
     if (textBox) (lines ?? [textOf(mark)]).forEach((line, i) => ctx.fillText(line, textBox.x1 + pad, textBox.y1 + pad + step * (i + 0.5)))
   }
   ctx.restore()

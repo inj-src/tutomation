@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { blankSpot, inkMap, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { blankSpot, inkMap, isSingleColour, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -78,5 +78,24 @@ describe("score beside the right part", () => {
     const box = scoreSpot(ink, a, { w: 30, h: 20 }, [], 6, [b])
     const cy = (box.y1 + box.y2) / 2
     expect(cy < b.y1 || cy > b.y2).toBe(true)
+  })
+})
+
+describe("single-colour pages", () => {
+  const filled = (rgb: [number, number, number], w = 200, h = 300) => {
+    const data = new Uint8ClampedArray(w * h * 4)
+    for (let i = 0; i < w * h; i++) data.set([...rgb, 255], i * 4)
+    return { width: w, height: h, data }
+  }
+  it("spots a flat green or black upload", () => {
+    expect(isSingleColour(filled([20, 160, 60]))).toBe(true)
+    expect(isSingleColour(filled([0, 0, 0]))).toBe(true)
+  })
+  it("leaves blank white paper and pages with writing alone", () => {
+    expect(isSingleColour(filled([250, 250, 248]))).toBe(false)
+    // Grey paper photo with sparse writing: 98% of it paper (the case that was misread as flat).
+    const written = filled([168, 170, 176])
+    for (let i = 0; i < written.data.length / 4; i += 50) written.data.set([40, 40, 60], i * 4)
+    expect(isSingleColour(written)).toBe(false)
   })
 })

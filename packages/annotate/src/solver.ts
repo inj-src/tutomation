@@ -1,6 +1,7 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
-import { inkMap, type InkMap } from "./ink"
+import { inkMap, isSingleColour, type InkMap } from "./ink"
 import { drawMarks, placeMarks, type PlacedMark } from "./render"
+import { FLAGS, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { SOLVER_INSTRUCTIONS } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
 
@@ -61,7 +62,10 @@ type Rotation = 0 | 90 | 180 | 270
 interface Page {
   image: Drawable
   rotation: Rotation
+  /** The solver's marks. */
   marks: Mark[]
+  /** Marks placed by code, not the solver: the comment on a single-colour page. */
+  fixed: Mark[]
   ink?: InkMap
 }
 
@@ -90,9 +94,12 @@ export function createSolver(input: {
 }) {
   const { platform, onFinish } = input
   const options = input.options ?? DEFAULT_SOLVER_OPTIONS
-  const pages: Page[] = input.pages.map((image) => ({ image, rotation: 0, marks: [] }))
+  const pages: Page[] = input.pages.map((image) => ({ image, rotation: 0, marks: [], fixed: [] }))
   let result: SolverResult | null = null
   let maxMarks: number | undefined
+  let flow: ScriptFlow | undefined
+  /** Pages that arrived as one flat colour (upload faults), 1-based. */
+  const flat = () => pages.flatMap((p, i) => (p.fixed.length ? [i + 1] : []))
 
   const pageOf = (n: unknown) => {
     const page = pages[Number(n) - 1]
@@ -138,7 +145,7 @@ export function createSolver(input: {
   function rendered(page: Page): { canvas: Canvas; placed: PlacedMark[] } {
     const canvas = upright(page)
     const ctx = canvas.getContext("2d")
-    const placed = placeMarks(ctx, inkOf(page), page.marks, { snap: options.snap })
+    const placed = placeMarks(ctx, inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap })
     drawMarks(ctx, placed)
     return { canvas, placed }
   }
@@ -192,7 +199,7 @@ export function createSolver(input: {
             type: "array",
             items: {
               type: "object",
-              properties: { kind: { enum: ["underline", "circle", "tick", "cross", "correct", "comment", "score"] }, box, text: { type: "string" } },
+              properties: { kind: { enum: ["underline", "circle", "tick", "cross", "correct", "strike", "comment", "score"] }, box, text: { type: "string" } },
               required: ["kind", "box"],
               additionalProperties: false,
             },
@@ -205,6 +212,7 @@ export function createSolver(input: {
       idempotent: false,
       async execute({ page: n, marks, preview = false }: { page: number; marks: Mark[]; preview?: boolean }) {
         const page = pageOf(n)
+        if (page.fixed.length) return `Page ${n} is a single-colour page (an upload fault) and is already marked; leave it as it is.`
         page.marks = marks
         const { canvas, placed } = rendered(page)
         const snappable = placed.filter((p) => ["underline", "circle", "tick", "cross"].includes(p.mark.kind))
@@ -226,7 +234,12 @@ export function createSolver(input: {
       description: "Ends grading with the total marks and your assessment.",
       inputSchema: {
         type: "object",
-        properties: { marks: { type: "number" }, summary: { type: "string" }, confidence: { type: "number" }, flags: { type: "array", items: { type: "string" } } },
+        properties: {
+          marks: { type: "number" },
+          summary: { type: "string" },
+          confidence: { type: "number" },
+          flags: { type: "array", items: { enum: [...FLAGS] } },
+        },
         required: ["marks", "summary", "confidence", "flags"],
         additionalProperties: false,
       },
@@ -235,9 +248,27 @@ export function createSolver(input: {
         if (maxMarks !== undefined && (input.marks < 0 || input.marks > maxMarks)) {
           return `Error: marks (${input.marks}) must be between 0 and ${maxMarks}. Fix and call finish again.`
         }
+        const allFlat = flat().length === pages.length
+        if (allFlat && input.marks !== 0) return "Error: every page is a single-colour upload fault, so marks must be 0. Call finish again."
         const totalMarksCount = pages.reduce((n, p) => n + p.marks.length, 0)
-        if (totalMarksCount === 0 && !input.flags.includes("blank")) {
+        if (totalMarksCount === 0 && !input.flags.includes("blank") && !allFlat) {
           return "Error: no marks placed on any page. Annotate at least one page before calling finish."
+        }
+        const marks = pages.flatMap((p) => p.marks)
+        const rejected = REJECTIONS.filter((r) => input.flags.includes(r))
+        if (marks.some((m) => m.kind === "strike") && !rejected.length) {
+          return `Error: a strike is only for an answer rejected outright; add its flag (${REJECTIONS.join(", ")}) or use cross/underline instead.`
+        }
+        for (const rejection of rejected) {
+          const texts = rejectionComments(rejection, flow)
+          const problems = [
+            ...(input.marks !== 0 ? ["marks must be 0"] : []),
+            ...(!marks.some((m) => m.kind === "strike") ? ["strike the answer through with a `strike` mark"] : []),
+            ...(!marks.some((m) => m.kind === "comment" && texts.some((t) => sameComment(m.text ?? "", t)))
+              ? [`add the comment ${texts.map((t) => `"${t}"`).join(" or ")}, word for word`]
+              : []),
+          ]
+          if (problems.length) return `Error: the "${rejection}" flag means: ${problems.join("; ")}. Fix and call finish again.`
         }
         const scores = pages.flatMap((p) => p.marks.filter((m) => m.kind === "score").map((m) => Number(m.text))).filter(Number.isFinite)
         if (scores.length > 0) {
@@ -246,7 +277,7 @@ export function createSolver(input: {
             return `Error: your score marks on the pages (${scores.join(" + ")} = ${sum}) do not match finish.marks (${input.marks}). Fix the score marks or total and call finish again.`
           }
         }
-        result = input
+        result = flat().length && !input.flags.includes("upload-error") ? { ...input, flags: [...input.flags, "upload-error"] } : input
         // Let the tool call complete first, then the host may end the turn.
         if (input && onFinish) setTimeout(onFinish, 0)
         return "Recorded."
@@ -259,8 +290,16 @@ export function createSolver(input: {
     instructions: SOLVER_INSTRUCTIONS,
 
     /** The first prompt: static per-question prefix (maxMarks + reference) first for prompt caching, then pages as JPEG. */
-    async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string }) {
+    async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string; flow?: ScriptFlow }) {
       maxMarks = input.maxMarks
+      flow = input.flow
+      for (const page of pages) {
+        const canvas = upright(page)
+        if (!isSingleColour(canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height))) continue
+        page.fixed = [{ kind: "comment", box: { x1: 10, y1: 40, x2: 90, y2: 60 }, text: UPLOAD_ERROR_COMMENT }]
+      }
+      // Nothing to grade at all: the score goes on the first page too.
+      if (flat().length === pages.length) pages[0]!.fixed.push({ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 30 }, text: "0" })
       const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE), "jpeg", MODEL_JPEG_QUALITY)))
       return [
         {
@@ -272,6 +311,11 @@ export function createSolver(input: {
           type: "text" as const,
           text: [
             `The script has ${pages.length} page(s): pages 1 to ${pages.length} follow as images 2 to ${pages.length + 1}.`,
+            ...(input.flow === "saq" ? ["It is an in-branch script: written on paper and scanned."] : []),
+            ...(input.flow === "online-written" ? ["It is an online written script: photos the student took on a phone and uploaded."] : []),
+            ...(flat().length
+              ? [`Page(s) ${flat().join(", ")} arrived as one flat colour (an upload fault); they are already marked for the teacher, so do not annotate them${flat().length === pages.length ? ". Nothing else can be graded: call finish with marks 0" : ""}.`]
+              : []),
             ...(input.note ? [`The teacher reviewed an earlier attempt and says: "${input.note}". Take this into account.`] : []),
           ].join(" "),
         },
@@ -286,6 +330,6 @@ export function createSolver(input: {
     rendered: () => pages.map((page) => rendered(page)),
 
     /** Rotation and marks per page, for saving and later re-rendering. */
-    pages: () => pages.map((p, i) => ({ page: i + 1, rotation: p.rotation, marks: p.marks })),
+    pages: () => pages.map((p, i) => ({ page: i + 1, rotation: p.rotation, marks: [...p.fixed, ...p.marks] })),
   }
 }

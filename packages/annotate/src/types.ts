@@ -19,14 +19,14 @@ export interface Rect {
 /** A box in grid units: 0..100 on both axes of the upright page. */
 export type GridBox = Rect
 
-export type MarkKind = "underline" | "circle" | "tick" | "cross" | "correct" | "comment" | "score"
+export type MarkKind = "underline" | "circle" | "tick" | "cross" | "correct" | "strike" | "comment" | "score"
 
 /** One mark as the solver gives it, in grid units. */
 export interface Mark {
   kind: MarkKind
   /**
    * What the mark is about: the words for underline/circle/tick/cross, the whole part for
-   * correct/score, the writing a comment refers to.
+   * correct/score, the whole rejected answer for strike, the writing a comment refers to.
    */
   box: GridBox
   /** Required for `comment` (a specific remark, in the answer's language) and `score` (a number such as 0.5). */

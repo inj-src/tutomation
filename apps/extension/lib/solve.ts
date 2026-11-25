@@ -2,6 +2,7 @@ import { createSolver, DEFAULT_SOLVER_OPTIONS, solverModelName, solverProvider, 
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
+import type { Flow } from "./messages"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
 
 /**
@@ -42,6 +43,8 @@ export const fromBase64 = (data: string) => Uint8Array.from(atob(data), (c) => c
 
 export interface SolveInput {
   scriptId: string
+  /** In-branch (scanned) or online written (phone photos): picks the comment for an answer to the wrong question. */
+  flow: Flow
   maxMarks: number
   reference: { bytes: Uint8Array; mimeType: string }
   pages: { bytes: Uint8Array; mimeType: string }[]
@@ -76,7 +79,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   activity.set(`${label}: reading`)
   try {
     const turn = agent.session().prompt(
-      await solver.prompt({ reference: toBase64(input.reference.bytes), referenceMimeType: input.reference.mimeType, maxMarks: input.maxMarks, note: input.note }),
+      await solver.prompt({ reference: toBase64(input.reference.bytes), referenceMimeType: input.reference.mimeType, maxMarks: input.maxMarks, note: input.note, flow: input.flow }),
       { signal: input.signal ? AbortSignal.any([input.signal, finished.signal]) : finished.signal },
     )
     try {

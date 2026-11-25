@@ -264,3 +264,16 @@ export function ink(ctx: Ctx2D, strokes: readonly Stroke[], size: number) {
     ctx.fill()
   }
 }
+
+/**
+ * A strike: one long stroke across a whole answer, corner to corner, from the
+ * top left down to the bottom right, bowing a little and lifting at the end.
+ */
+export function strikeStroke(box: Rect, rand: Random): Stroke[] {
+  const w = box.x2 - box.x1
+  const h = box.y2 - box.y1
+  const a: Vec = [box.x1 + w * (0.04 + rand() * 0.04), box.y1 + h * (0.04 + rand() * 0.05)]
+  const b: Vec = [box.x2 - w * (0.03 + rand() * 0.04), box.y2 - h * (0.04 + rand() * 0.05)]
+  const press = (t: number) => (t < 0.1 ? lerp(0.5, 0.9, t / 0.1) : lerp(0.9, 0.35, (t - 0.1) / 0.9))
+  return [curve(a, bowed(a, b, 0.03 + jitter(rand) * 0.02), b, press, 32)]
+}

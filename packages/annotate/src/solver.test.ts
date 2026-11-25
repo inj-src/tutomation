@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSolver, type Canvas, type CanvasContext, type Platform } from "./solver"
 
-function mockPlatform(): { platform: Platform; encodedFormats: string[] } {
+/** `fill` is every channel of every pixel the pages read back as: 255 white paper, 0 a black upload fault. */
+function mockPlatform(fill = 255): { platform: Platform; encodedFormats: string[] } {
   const encodedFormats: string[] = []
   const makeCanvas = (width: number, height: number): Canvas => {
     const ctx: CanvasContext = {
@@ -24,7 +25,7 @@ function mockPlatform(): { platform: Platform; encodedFormats: string[] } {
       rotate() {},
       setTransform() {},
       drawImage() {},
-      getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) }),
+      getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(fill) }),
       lineWidth: 2,
       lineCap: "round",
       lineJoin: "round",
@@ -105,5 +106,55 @@ describe("createSolver", () => {
     const ok = await finish.execute({ marks: 2.5, summary: "ok", confidence: 0.9, flags: [] } as never)
     expect(ok).toBe("Recorded.")
     expect(solver.result()?.marks).toBe(2.5)
+  })
+
+  describe("rejected answers", () => {
+    const setup = async (flow?: "saq" | "online-written") => {
+      const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
+      await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5, flow })
+      const tool = (name: string) => solver.tools.find((t) => t.name === name)!
+      const annotate = (marks: object[]) => tool("annotate").execute({ page: 1, marks } as never)
+      const finish = (marks: number, flags: string[]) => tool("finish").execute({ marks, summary: "s", confidence: 0.9, flags } as never)
+      return { solver, annotate, finish }
+    }
+    const whole = { x1: 5, y1: 5, x2: 95, y2: 95 }
+    const score0 = { kind: "score", box: whole, text: "0" }
+
+    it("needs a strike, 00 and the exact comment for the script's flow", async () => {
+      const { solver, annotate, finish } = await setup("online-written")
+      await annotate([score0, { kind: "comment", box: whole, text: "প্রশ্নের ক্রমানুসারে উত্তর করবে" }])
+      const wrong = String(await finish(0, ["wrong-question"]))
+      expect(wrong).toContain("strike")
+      expect(wrong).toContain("প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে")
+      await annotate([score0, { kind: "strike", box: whole }, { kind: "comment", box: whole, text: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে।" }])
+      expect(await finish(0, ["wrong-question"])).toBe("Recorded.")
+      expect(solver.result()?.flags).toEqual(["wrong-question"])
+    })
+
+    it("accepts either version's comment for a typed answer", async () => {
+      const { annotate, finish } = await setup("saq")
+      await annotate([score0, { kind: "strike", box: whole }, { kind: "comment", box: whole, text: "The answers should be handwritten." }])
+      expect(await finish(0, ["not-handwritten"])).toBe("Recorded.")
+    })
+
+    it("keeps a strike for rejected answers only", async () => {
+      const { annotate, finish } = await setup("saq")
+      await annotate([{ kind: "score", box: whole, text: "1" }, { kind: "strike", box: whole }])
+      expect(String(await finish(1, []))).toContain("only for an answer rejected outright")
+    })
+  })
+
+  it("marks a single-colour page itself and flags the upload fault", async () => {
+    const solver = createSolver({ platform: mockPlatform(0).platform, pages: [{ width: 400, height: 600 }] })
+    const blocks = await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    expect(JSON.stringify(blocks)).toContain("one flat colour")
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    expect(String(await annotate.execute({ page: 1, marks: [] } as never))).toContain("already marked")
+    const finish = solver.tools.find((t) => t.name === "finish")!
+    expect(String(await finish.execute({ marks: 1, summary: "s", confidence: 0.5, flags: [] } as never))).toContain("marks must be 0")
+    expect(await finish.execute({ marks: 0, summary: "s", confidence: 0.5, flags: [] } as never)).toBe("Recorded.")
+    expect(solver.result()?.flags).toEqual(["upload-error"])
+    const marks = solver.pages()[0]!.marks
+    expect(marks.map((m) => m.text)).toEqual(["Please Contact with-01313368707/01713236955", "0"])
   })
 })

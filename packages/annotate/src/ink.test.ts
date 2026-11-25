@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { blankSpot, inkMap, leftSpot, overlapArea } from "./ink"
+import { blankSpot, inkMap, leftSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -25,5 +25,28 @@ describe("text placement", () => {
     const first = leftSpot(ink, part, size)
     const second = leftSpot(ink, part, size, [first])
     expect(overlapArea(second, [first])).toBe(0)
+  })
+})
+
+describe("snapping", () => {
+  /** A white page with black rectangles drawn on it. */
+  const page = (width: number, height: number, blacks: { x1: number; y1: number; x2: number; y2: number }[]) => {
+    const data = new Uint8ClampedArray(width * height * 4).fill(255)
+    for (const r of blacks)
+      for (let y = r.y1; y < r.y2; y++)
+        for (let x = r.x1; x < r.x2; x++) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3)
+    return inkMap({ width, height, data })
+  }
+
+  it("ignores a long border line running through the box", () => {
+    // A small word ("1") and the answer box's vertical border right beside it.
+    const ink = page(400, 400, [
+      { x1: 200, y1: 190, x2: 210, y2: 212 },
+      { x1: 214, y1: 0, x2: 217, y2: 400 },
+    ])
+    const { box, snapped } = snapToInk(ink, { x1: 196, y1: 186, x2: 216, y2: 216 }, 20)
+    expect(snapped).toBe(true)
+    expect(box.y2 - box.y1).toBeLessThan(30)
+    expect(box.x2).toBeLessThan(212)
   })
 })

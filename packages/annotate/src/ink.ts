@@ -69,7 +69,8 @@ export interface Snap {
  * Tightens the solver's box to the student's ink. Only ink near the box is
  * looked at (`margin` px around it), and only strokes whose centre lies inside
  * the solver's box count, so a tail poking in from the line above or below
- * cannot drag the box away.
+ * cannot drag the box away; strokes that leave the search area (lines, borders)
+ * are not writing and are ignored.
  */
 export function snapToInk(ink: InkMap, target: Rect, margin: number, options: InkOptions = DEFAULT_INK): Snap {
   const region = clip({ x1: target.x1 - margin, y1: target.y1 - margin, x2: target.x2 + margin, y2: target.y2 + margin }, ink.width, ink.height)
@@ -111,6 +112,9 @@ export function snapToInk(ink: InkMap, target: Rect, margin: number, options: In
         }
       }
       if (count < options.minStroke) continue
+      // A stroke that runs out of the search area is longer than any word near the
+      // box: the answer box's border, printed margin text, a ruled line. Skip it.
+      if (stroke.x1 === 0 || stroke.y1 === 0 || stroke.x2 === rw || stroke.y2 === rh) continue
       const cx = region.x1 + (stroke.x1 + stroke.x2) / 2
       const cy = region.y1 + (stroke.y1 + stroke.y2) / 2
       if (cx < target.x1 || cx > target.x2 || cy < target.y1 || cy > target.y2) continue

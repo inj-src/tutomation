@@ -87,39 +87,92 @@ function fit(strokes: Stroke[], height: number, at: { left?: number; cx?: number
   return strokes.map((s) => s.map(([x, y, p]): PenPoint => [left + (x - b.x1) * k, top + (y - b.y1) * k, p]))
 }
 
-/**
- * A tick: a short down-stroke into a long up-stroke flung to the upper right,
- * drawn without lifting the pen. Built at unit scale, then fitted.
- */
-function tickShape(rand: Random): Stroke[] {
-  const down = 1
-  const up = down * (2.7 + jitter(rand) * 0.35)
-  const downAngle = ((52 + jitter(rand) * 10) * Math.PI) / 180 // below horizontal
-  const upAngle = ((57 + jitter(rand) * 8) * Math.PI) / 180 // above horizontal
-  const start: Vec = [0, 0]
-  const turn: Vec = [Math.cos(downAngle) * down, Math.sin(downAngle) * down]
-  const end: Vec = [turn[0] + Math.cos(upAngle) * up, turn[1] - Math.sin(upAngle) * up]
-  const first = curve(start, bowed(start, turn, -0.08 + jitter(rand) * 0.04), turn, (t) => lerp(0.45, 0.95, t), 8)
-  // The up-stroke bows slightly down-right, like a flick of the wrist, and fades as the pen lifts.
-  const second = curve(turn, bowed(turn, end, 0.07 + jitter(rand) * 0.03), end, (t) => lerp(0.95, 0.05, t ** 1.4), 22)
-  return [[...first, ...second.slice(1)]]
+/** A smooth path through key points (Catmull-Rom), pressure interpolated between them. */
+function spline(keys: readonly PenPoint[], perSegment = 8): Stroke {
+  const points: Stroke = []
+  for (let i = 0; i < keys.length - 1; i++) {
+    const p0 = keys[Math.max(0, i - 1)]!
+    const p1 = keys[i]!
+    const p2 = keys[i + 1]!
+    const p3 = keys[Math.min(keys.length - 1, i + 2)]!
+    for (let j = i === 0 ? 0 : 1; j <= perSegment; j++) {
+      const t = j / perSegment
+      const t2 = t * t
+      const t3 = t2 * t
+      const at = (k: 0 | 1) => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3)
+      points.push([at(0), at(1), lerp(p1[2], p2[2], t)])
+    }
+  }
+  return points
 }
+
+/** Nudges key points by up to `amount` (unit scale) and turns the whole shape by up to `degrees`. */
+function wobble(keys: readonly PenPoint[], rand: Random, amount: number, angle: number): PenPoint[] {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  return keys.map(([x, y, p]) => {
+    const jx = x + jitter(rand) * amount
+    const jy = y + jitter(rand) * amount
+    return [jx * cos - jy * sin, jx * sin + jy * cos, p]
+  })
+}
+
+const radians = (degrees: number) => (degrees * Math.PI) / 180
+
+/**
+ * Tick variants, as key points at unit scale (x right, y down; the turn at 0,0)
+ * with the pen's pressure. Each is one stroke, drawn without lifting the pen,
+ * ending in a tail that fades as the pen lifts. One is picked per tick.
+ */
+const TICKS: readonly (readonly PenPoint[])[] = [
+  // Classic: short down-stroke, long straight flick.
+  [[-0.55, -0.7, 0.45], [-0.25, -0.3, 0.7], [0, 0, 0.95], [0.6, -0.9, 0.6], [1.3, -2.1, 0.25], [1.55, -2.55, 0.04]],
+  // Hooked: the pen lands with a small curl before the down-stroke.
+  [[-0.8, -0.5, 0.3], [-0.66, -0.7, 0.45], [-0.45, -0.48, 0.65], [-0.2, -0.2, 0.85], [0, 0, 0.95], [0.55, -0.95, 0.55], [1.15, -2.2, 0.2], [1.32, -2.52, 0.04]],
+  // Rounded: a soft U at the bottom and a shorter flick.
+  [[-0.6, -0.9, 0.5], [-0.35, -0.35, 0.75], [-0.1, 0.05, 0.95], [0.15, 0.02, 0.9], [0.6, -0.7, 0.6], [1.1, -1.7, 0.25], [1.3, -2.1, 0.04]],
+  // Quick: a tiny down-stroke and a long, flatter flick whose tail curls right.
+  [[-0.3, -0.35, 0.55], [0, 0, 0.95], [0.7, -0.75, 0.6], [1.6, -1.65, 0.3], [2.3, -2.2, 0.12], [2.65, -2.3, 0.03]],
+]
+
+/** Cross variants in a unit square: two strokes each, with where the pen presses and lifts. */
+const CROSSES: readonly (readonly (readonly PenPoint[])[])[] = [
+  // Even X, both strokes top to bottom.
+  [
+    [[0, 0, 0.5], [0.5, 0.52, 0.9], [1, 1, 0.3]],
+    [[1, 0, 0.5], [0.5, 0.48, 0.9], [0, 1, 0.3]],
+  ],
+  // Long first stroke, the second shorter and steeper, crossing high.
+  [
+    [[-0.05, -0.05, 0.5], [0.48, 0.45, 0.9], [1.05, 1.05, 0.25]],
+    [[0.85, 0.05, 0.6], [0.5, 0.42, 0.85], [0.18, 0.88, 0.3]],
+  ],
+  // The second stroke goes up from the bottom left.
+  [
+    [[0.02, 0, 0.5], [0.52, 0.5, 0.9], [0.98, 1, 0.3]],
+    [[0, 1, 0.55], [0.5, 0.52, 0.9], [1.02, -0.02, 0.2]],
+  ],
+  // Quick: slightly bowed strokes, the second with a small lead-in hook.
+  [
+    [[0.05, 0.02, 0.45], [0.45, 0.55, 0.9], [0.95, 0.98, 0.25]],
+    [[0.88, -0.04, 0.3], [0.95, 0.04, 0.6], [0.5, 0.5, 0.9], [0.03, 0.95, 0.25]],
+  ],
+]
 
 export function tickStrokes(height: number, at: { left?: number; cx?: number; cy: number }, rand: Random): Stroke[] {
-  return fit(tickShape(rand), height * (1 + jitter(rand) * 0.12), at)
+  const keys = TICKS[Math.floor(rand() * TICKS.length)]!
+  return fit([spline(wobble(keys, rand, 0.06, radians(jitter(rand) * 7)))], height * (1 + jitter(rand) * 0.12), at)
 }
 
-/** A cross: two slightly curved strokes, the second a touch shorter and off-square. */
+/** A cross of about `size` px with its left edge at `left`. */
 export function crossStrokes(size: number, left: number, cy: number, rand: Random): Stroke[] {
-  const s = size * (1 + jitter(rand) * 0.1)
-  const top = cy - s / 2
-  const j = () => jitter(rand) * s * 0.08
-  const a1: Vec = [left + j(), top + j()]
-  const b1: Vec = [left + s + j(), top + s + j()]
-  const a2: Vec = [left + s + j(), top + j()]
-  const b2: Vec = [left + j(), top + s + j()]
-  const press = (t: number) => (t < 0.25 ? lerp(0.5, 0.9, t / 0.25) : lerp(0.9, 0.25, (t - 0.25) / 0.75))
-  return [curve(a1, bowed(a1, b1, 0.06 * jitter(rand)), b1, press), curve(a2, bowed(a2, b2, 0.06 * jitter(rand)), b2, press)]
+  const variant = CROSSES[Math.floor(rand() * CROSSES.length)]!
+  const angle = radians(jitter(rand) * 6)
+  return fit(
+    variant.map((keys) => spline(wobble(keys, rand, 0.05, angle))),
+    size * (1 + jitter(rand) * 0.1),
+    { left, cy },
+  )
 }
 
 /** An underline: one gently curving stroke, slightly sloped, pressed hardest early and lifting at the end. */

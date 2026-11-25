@@ -165,7 +165,8 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
   ctx.textAlign = "left"
   const step = lineHeight(width)
   for (const { mark, strokes, textBox, lines } of placed) {
-    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" ? 2.4 : 1.7))
+    // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
+    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" ? 1.45 : 1.05))
     if (textBox) (lines ?? [textOf(mark)]).forEach((line, i) => ctx.fillText(line, textBox.x1 + 4, textBox.y1 + 4 + step * (i + 0.5)))
   }
   ctx.restore()

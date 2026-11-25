@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest"
 
-import { blankSpot, inkMap, leftSpot, overlapArea, snapToInk } from "./ink"
+import { blankSpot, inkMap, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
+
+/** A white page with black rectangles drawn on it. */
+const page = (width: number, height: number, blacks: { x1: number; y1: number; x2: number; y2: number }[]) => {
+  const data = new Uint8ClampedArray(width * height * 4).fill(255)
+  for (const r of blacks)
+    for (let y = r.y1; y < r.y2; y++)
+      for (let x = r.x1; x < r.x2; x++) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3)
+  return inkMap({ width, height, data })
+}
 
 describe("text placement", () => {
   const ink = blankPage(400, 400)
@@ -22,21 +31,27 @@ describe("text placement", () => {
 
   it("moves a score off another score", () => {
     const part = { x1: 120, y1: 100, x2: 300, y2: 200 }
-    const first = leftSpot(ink, part, size)
-    const second = leftSpot(ink, part, size, [first])
+    const first = scoreSpot(ink, part, size)
+    const second = scoreSpot(ink, part, size, [first])
     expect(overlapArea(second, [first])).toBe(0)
+  })
+
+  it("puts a score under its part rather than in a tight gap above it", () => {
+    // Part (b) starts at the left edge, right under the previous part's writing;
+    // its lower lines are indented and there is blank paper under it.
+    const ink = page(400, 400, [
+      { x1: 60, y1: 120, x2: 300, y2: 136 },
+      { x1: 10, y1: 150, x2: 380, y2: 170 },
+      { x1: 60, y1: 185, x2: 380, y2: 200 },
+      { x1: 60, y1: 215, x2: 380, y2: 230 },
+      { x1: 60, y1: 235, x2: 380, y2: 250 },
+    ])
+    const box = scoreSpot(ink, { x1: 8, y1: 148, x2: 385, y2: 252 }, { w: 30, h: 24 })
+    expect(box.y1).toBeGreaterThan(250)
   })
 })
 
 describe("snapping", () => {
-  /** A white page with black rectangles drawn on it. */
-  const page = (width: number, height: number, blacks: { x1: number; y1: number; x2: number; y2: number }[]) => {
-    const data = new Uint8ClampedArray(width * height * 4).fill(255)
-    for (const r of blacks)
-      for (let y = r.y1; y < r.y2; y++)
-        for (let x = r.x1; x < r.x2; x++) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3)
-    return inkMap({ width, height, data })
-  }
 
   it("ignores a long border line running through the box", () => {
     // A small word ("1") and the answer box's vertical border right beside it.

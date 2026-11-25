@@ -1,4 +1,4 @@
-import { blankSpot, inkIn, leftSpot, snapToInk, type InkMap } from "./ink"
+import { blankSpot, inkIn, overlapArea, scoreSpot, snapToInk, type InkMap } from "./ink"
 import { bounds, crossStrokes, ink, ovalStroke, seeded, seedOf, tickStrokes, underlineStroke, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
@@ -126,6 +126,34 @@ function strokesFor(mark: Mark, box: Rect, pen: number, width: number, height: n
   return clampStrokes(raw, width, height, pad)
 }
 
+/** A tick or cross may cover this share of another red mark before it steps aside. */
+const OVERLAP_OK = 0.15
+
+/**
+ * Moves a tick or cross the least distance that keeps it off other red
+ * marks: a slight touch is fine, a tick drawn through an oval is not.
+ */
+function stepAside(strokes: Stroke[], taken: readonly Rect[]): Stroke[] {
+  const b = bounds(strokes)
+  const area = Math.max(1, (b.x2 - b.x1) * (b.y2 - b.y1))
+  const covered = (dx: number, dy: number) =>
+    overlapArea({ x1: b.x1 + dx, y1: b.y1 + dy, x2: b.x2 + dx, y2: b.y2 + dy }, taken) / area
+  if (covered(0, 0) <= OVERLAP_OK) return strokes
+  const s = Math.max(6, (b.x2 - b.x1) * 0.5)
+  let best = { dx: 0, dy: 0, cost: Infinity }
+  for (const kx of [0, -1, -2, -3, 1, 2, 3]) {
+    for (const ky of [0, -1, 1, -2, 2, -3, 3]) {
+      const dx = kx * s
+      const dy = ky * s
+      // Overlap beyond the allowance dominates; then the shorter move. Left (back onto
+      // the ticked word) is preferred to right, which would point past the other mark.
+      const cost = Math.max(0, covered(dx, dy) - OVERLAP_OK) * 100 + Math.abs(kx) * (kx < 0 ? 3 : 5) + Math.abs(ky) * 4
+      if (cost < best.cost) best = { dx, dy, cost }
+    }
+  }
+  return best.dx || best.dy ? strokes.map((stroke) => stroke.map(([x, y, p]) => [x + best.dx, y + best.dy, p])) : strokes
+}
+
 /**
  * Turns the solver's grid-unit marks into pixel geometry on the upright page.
  * Strokes are placed first; then scores, then comments, each avoiding the
@@ -141,15 +169,23 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     // Marks about a whole part (correct, score) or placed in blank space (comment) are not snapped.
     const { box, snapped } =
       options.snap && SNAPPED.has(mark.kind) ? snapToInk(ink, target, margin) : { box: target, snapped: false }
-    const strokes = strokesFor(mark, box, pen, width, height)
-    return { mark, box, snapped, ...(strokes.length ? { strokes } : {}) }
+    return { mark, box, snapped }
   })
   // What red ink already covers, padded by the pen.
-  const taken: Rect[] = placed.flatMap((p) => {
-    if (!p.strokes) return []
-    const b = bounds(p.strokes)
-    return [{ x1: b.x1 - pen * 2, y1: b.y1 - pen * 2, x2: b.x2 + pen * 2, y2: b.y2 + pen * 2 }]
-  })
+  const taken: Rect[] = []
+  const take = (strokes: Stroke[]) => {
+    const b = bounds(strokes)
+    taken.push({ x1: b.x1 - pen * 2, y1: b.y1 - pen * 2, x2: b.x2 + pen * 2, y2: b.y2 + pen * 2 })
+  }
+  // Strokes tied to a word or part first; then ticks and crosses, which may step aside.
+  const movable = (p: PlacedMark) => p.mark.kind === "tick" || p.mark.kind === "cross"
+  for (const p of [...placed.filter((p) => !movable(p)), ...placed.filter(movable)]) {
+    let strokes = strokesFor(p.mark, p.box, pen, width, height)
+    if (!strokes.length) continue
+    if (movable(p)) strokes = clampStrokes(stepAside(strokes, taken), width, height, Math.ceil(pen * 2))
+    p.strokes = strokes
+    take(strokes)
+  }
   ctx.save()
   ctx.font = fontFor(width)
   const measure = (lines: string[]) => ({
@@ -159,7 +195,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   // A part's score goes on its left.
   for (const p of placed.filter((p) => p.mark.kind === "score")) {
     p.lines = [textOf(p.mark)]
-    p.textBox = leftSpot(ink, p.box, measure(p.lines), taken)
+    p.textBox = scoreSpot(ink, p.box, measure(p.lines), taken)
     p.textInk = inkIn(ink, p.textBox)
     taken.push(p.textBox)
   }

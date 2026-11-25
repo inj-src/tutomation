@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { inkMap } from "./ink"
+import { inkMap, overlapArea } from "./ink"
 import { bounds } from "./pen"
 import { formatMark, placeMarks } from "./render"
 import type { Ctx2D } from "./types"
@@ -67,5 +67,27 @@ describe("placeMarks bounds clamping", () => {
       expect(b.y1).toBeGreaterThanOrEqual(0)
       expect(b.y2).toBeLessThanOrEqual(h)
     }
+  })
+})
+
+describe("ticks and crosses", () => {
+  it("step off an oval they would be drawn through", () => {
+    const w = 800
+    const h = 600
+    const ink = inkMap({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) })
+    // A tick at the end of one word, right where the next word is circled.
+    const placed = placeMarks(
+      mockCtx(w, h),
+      ink,
+      [
+        { kind: "circle", box: { x1: 41, y1: 40, x2: 49, y2: 44 } },
+        { kind: "tick", box: { x1: 30, y1: 40, x2: 40, y2: 44 } },
+      ],
+      { snap: false },
+    )
+    const oval = bounds(placed[0]!.strokes!)
+    const tick = bounds(placed[1]!.strokes!)
+    const area = (tick.x2 - tick.x1) * (tick.y2 - tick.y1)
+    expect(overlapArea(tick, [oval]) / area).toBeLessThan(0.2)
   })
 })

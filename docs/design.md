@@ -49,7 +49,8 @@ Side panel                           Udvash tab (content script)
 | command | does |
 |---|---|
 | `navigate [category] [entry]` | lists categories, or a category's entries, or opens an entry's next script |
-| `scrape` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/` |
+| `grade <category> <entry>` | opens the next script, scrapes it and solves it in one driver turn |
+| `scrape [--refresh-ref]` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/`; the question/sample-answer image is captured once per question and reused |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
 | `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve`, `skipped` or `not-saved` |
 | `release` | sends Exit for whatever script is running (the site's own Exit) |
@@ -102,16 +103,21 @@ and correct wrong words; ticks on the points that earned marks). The solver's pa
 state and tools live in `packages/annotate/src/solver.ts` behind a small canvas
 `Platform`, shared by the Node prototype (`@napi-rs/canvas`) and the extension
 (`OffscreenCanvas`). Defaults: `snap` on, `previewGrid` off. Its first prompt
-holds the question/sample-answer image and every script page (limit 8 images,
-6 MiB). Its JS tools:
+holds the question/sample-answer image (PNG, first, so the prompt prefix is the
+same for every script of a question) and every script page (limit 8 images,
+6 MiB). Pages the model reads are JPEG (quality 0.82): as PNG, a 4-page script's
+request grew past fx's size limit by the 4th turn and fx silently dropped the
+oldest image, the sample answer (found 2026-11-25). Its JS tools:
 
 | tool | does |
 |---|---|
 | `rotate(page, 90/180/270)` | the model decides orientation; returns the upright page with the grid |
 | `zoom(page, x1, y1, x2, y2)` | returns that region with a finer grid, still in page units |
-| `annotate(page, marks[])` | sets the page's marks |
+| `annotate(page, marks[], preview?)` | sets the page's marks; returns text only, or the rendered page when asked or when a comment or score lands on writing |
 | `preview(page)` | returns the rendered page exactly as it would be submitted |
-| `finish(marks, summary, confidence, flags)` | ends the run |
+| `finish(marks, summary, confidence, flags)` | ends the run; refused if marks are out of range, no page has a mark, or the scores do not add up |
+
+The solver usually annotates every page and finishes in one reply.
 
 ### Coordinates: grid plus ink snapping
 
@@ -129,8 +135,15 @@ holds the question/sample-answer image and every script page (limit 8 images,
   4. if the snapped box shrinks, grows, or moves too much, keep the model's
      box unchanged;
   5. underline sits just under the snapped bottom; circles wrap the snapped
-     box; ticks and crosses go at its right end; comments are not snapped but
-     placed in the nearest blank area so they never cover handwriting.
+     box; ticks and crosses go at its right end, stepping aside if they would
+     cover much of another red mark (a slight touch is fine); comments are not
+     snapped but placed in the nearest blank area so they never cover
+     handwriting.
+- **Scores** go where they plainly belong to their part: in the left margin
+  beside its first line, else in the free space just under its last line, else
+  beside a lower line; above the part only as a last resort. A spot squeezed
+  between lines, or with another answer's writing beside it, loses to open
+  paper.
 
 ### A/B flags
 

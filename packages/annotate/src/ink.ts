@@ -218,38 +218,44 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
   return { box: best, cost: bestCost }
 }
 
+/** Ink just around a text box counts this much per pixel: a number squeezed between lines looks cramped. */
+const CROWD_COST = 2
+
 /**
- * Finds a spot for a part's score on its left: beside the part's first line
- * (or slightly above it beside a section heading), moving down if that spot
- * has writing, and dodging printed box borders near the page edge.
+ * Finds a spot for a part's score where it plainly belongs to that part:
+ * beside the part's first line on the left, else in the free space just under
+ * its last line, else beside a lower line. Above the part is the last resort,
+ * since a number there reads as the previous part's. Clear paper around the
+ * number counts as well as under it, so open space wins over a tight gap.
  */
-export function leftSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): Rect {
-  const candidates: Rect[] = []
+export function scoreSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): Rect {
   const pad = 4
-  const push = (x1: number, y1: number) => {
+  // `inLine`: the spot starts a line of its own (under or above the part), so writing
+  // to its right is another line's and counts as crowding. Beside the part, the paper
+  // between the spot and the part counts instead: at the page edge next to a second
+  // column, that is the other answer's writing.
+  const options: { box: Rect; bias: number; inLine: boolean }[] = []
+  const push = (x1: number, y1: number, bias: number, inLine = false) => {
+    x1 = Math.round(x1)
+    y1 = Math.round(y1)
     if (x1 >= pad && y1 >= pad && x1 + size.w <= ink.width - pad && y1 + size.h <= ink.height - pad) {
-      candidates.push({ x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x1) + size.w, y2: Math.round(y1) + size.h })
+      options.push({ box: { x1, y1, x2: x1 + size.w, y2: y1 + size.h }, bias, inLine })
     }
   }
-  const yStart = Math.max(pad, part.y1 - size.h)
-  const yEnd = Math.max(part.y1, part.y2 - size.h)
+  // Left of the part, the page's left edge, and slightly inset (dodges a printed box border).
+  const left = [part.x1 - gap - size.w, pad, 14]
   const step = Math.max(4, Math.round(size.h / 2))
-  // Left of the part, far-left margin, and slightly inset (dodges a printed box border near x=8).
-  const xs = [part.x1 - gap - size.w, pad, 14]
-  for (let y = yStart; y <= yEnd; y += step) {
-    for (const x1 of xs) push(x1, y)
+  for (const x of left) push(x, part.y1, 0)
+  for (const dy of [gap, gap + size.h / 2]) for (const x of [part.x1, ...left]) push(x, part.y2 + dy, 10, true)
+  for (let y = part.y1 + step; y <= part.y2 - size.h; y += step) for (const x of left) push(x, y, 15 + (y - part.y1) * 0.3)
+  for (const x of [part.x1, ...left]) push(x, part.y1 - gap - size.h, 90, true)
+  if (!options.length) return clip({ x1: pad, y1: part.y1, x2: pad + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
+  const cost = ({ box: c, bias, inLine }: (typeof options)[number]) => {
+    const reach = inLine ? size.w * 2 : Math.max(gap / 2, part.x1 - c.x2 - gap / 2)
+    const around = clip({ x1: c.x1 - gap / 2, y1: c.y1 - size.h / 2, x2: c.x2 + reach, y2: c.y2 + size.h / 2 }, ink.width, ink.height)
+    return inkIn(ink, c) * INK_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + bias
   }
-  // Fallback above-left / above-centre when the left side is crowded (e.g. a second column next to another part).
-  push(part.x1, part.y1 - gap - size.h)
-  push(Math.max(pad, part.x1 - size.w * 0.5), part.y1 - gap - size.h)
-  if (!candidates.length) return clip({ x1: pad, y1: part.y1, x2: pad + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
-  // Ink and existing red marks dominate; prefer beside the part's first line and to its left.
-  const cost = (c: Rect) => {
-    const dy = c.y1 < part.y1 ? (part.y1 - c.y1) * 0.8 : (c.y1 - part.y1) * 0.5
-    const abovePenalty = c.x1 >= part.x1 - 2 ? 35 : 0
-    return inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + dy + Math.max(0, part.x1 - c.x2) * 0.05 + abovePenalty
-  }
-  return candidates.reduce((best, c) => (cost(c) < cost(best) ? c : best))
+  return options.reduce((best, o) => (cost(o) < cost(best) ? o : best)).box
 }
 
 function clip(box: Rect, w: number, h: number): Rect {

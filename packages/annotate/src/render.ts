@@ -1,5 +1,5 @@
 import { blankSpot, inkIn, overlapArea, scoreSpot, snapToInk, type InkMap } from "./ink"
-import { bounds, crossStrokes, ink, ovalStroke, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type Stroke } from "./pen"
+import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type ScoreLine, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
 const RED = "rgb(214, 28, 28)"
@@ -25,6 +25,8 @@ export interface PlacedMark {
 export interface PlaceOptions {
   /** Tighten boxes to the student's ink (A/B flag). */
   snap: boolean
+  /** Underline every score this way (for comparing styles); a mix when unset. */
+  scoreLine?: ScoreLine
 }
 
 /** Marking rule: whole numbers get two digits (01, 02); fractions stay as they are (0.5, 1.5). */
@@ -217,8 +219,14 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   for (const p of scores) {
     p.lines = [textOf(p.mark)]
     const others = scores.filter((o) => o !== p).map((o) => o.box)
-    p.textBox = scoreSpot(ink, p.box, measure(p.lines), taken, gap, others)
+    // Room under the number for the line drawn beneath it.
+    const size = measure(p.lines)
+    p.textBox = scoreSpot(ink, p.box, { w: size.w, h: size.h + Math.round(fontSize(k) * 0.3) }, taken, gap, others)
     p.textInk = inkIn(ink, p.textBox)
+    const x = p.textBox.x1 + textPad(k)
+    const textWidth = ctx.measureText(p.lines[0]!).width
+    const y = p.textBox.y1 + textPad(k) + lineHeight(k) * 0.5 + fontSize(k) * 0.62
+    p.strokes = scoreLineStrokes(x - fontSize(k) * 0.1, x + textWidth + fontSize(k) * 0.25, y, fontSize(k), seeded(seedOf(p.textBox, 7)), options.scoreLine)
     taken.push(p.textBox)
   }
   // A comment goes to blank paper next to its target, wrapped to whichever width fits best.

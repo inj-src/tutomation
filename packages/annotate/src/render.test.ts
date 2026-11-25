@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { inkMap, overlapArea } from "./ink"
-import { bounds } from "./pen"
+import { bounds, SCORE_LINES } from "./pen"
 import { formatMark, placeMarks } from "./render"
 import type { Ctx2D } from "./types"
 
@@ -113,5 +113,24 @@ describe("strike", () => {
     const b = bounds(p!.strokes!)
     expect(b.x2 - b.x1).toBeGreaterThan(w * 0.6)
     expect(b.y2 - b.y1).toBeGreaterThan(h * 0.6)
+  })
+})
+
+describe("score underline", () => {
+  it("sits under the number, about as wide as it, and rises to the right", () => {
+    const w = 800
+    const h = 600
+    const ink = inkMap({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) })
+    for (const scoreLine of SCORE_LINES) {
+      const [p] = placeMarks(mockCtx(w, h), ink, [{ kind: "score", text: "1.5", box: { x1: 20, y1: 20, x2: 80, y2: 60 } }], { snap: false, scoreLine })
+      const text = p!.textBox!
+      const b = bounds(p!.strokes!)
+      const main = p!.strokes![0]!
+      // Starts below the digits' middle, stays inside the score's box, spans the number, and rises.
+      expect(main[0]![1]).toBeGreaterThan(text.y1 + (text.y2 - text.y1) * 0.6)
+      expect(b.y2).toBeLessThanOrEqual(text.y2 + 2)
+      expect(b.x2 - b.x1).toBeGreaterThan(30 * 0.8)
+      expect(main.at(-1)![1]).toBeLessThan(main[0]![1])
+    }
   })
 })

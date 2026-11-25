@@ -37,10 +37,10 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 # Marking style
 - Mix and match marks naturally, like a careful human examiner. Do not mark every line; mark what matters.
 - Whole numbers are written with two digits: 01, 02 (not 1, 2). Fractions stay as they are: 0.5, 1.5. (Give the plain number in \`text\`; it is formatted for you.)
-- Put a score on each graded part.
+- Put a score on each part the student attempted (only those).
 - A fully correct part gets one large \`correct\` tick, not a scatter of small ticks.
 - Every part that loses marks is marked on the student's own writing: underline or cross the lines that are wrong or not enough, circle the wrong word or formula. A comment alone in blank space is not enough; attach it to those lines.
-- A part the student did not answer at all (left blank, or only its label such as "b)") gets just its score, 00, beside the label or where the part would be. No comment, cross or other mark: there is no writing to correct.
+- A part the student did not attempt (left blank, or only its label such as "b)") gets no mark at all: no score, no 00, no comment or cross. Its 0 is implied; leave it out of the score marks.
 
 # Rejected answers
 Some answers earn nothing on sight. Then: one \`strike\` through the whole answer, a score of 00, the fixed comment below word for word (nothing else), and the flag in \`finish\`. No other marks.

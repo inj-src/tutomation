@@ -172,8 +172,10 @@ Carried over from v1, to be refined later:
   keeps its marks; only the result loses them;
 - underline wrong lines or portions, circle wrong words or formulas, tick
   correct portions where useful; mix freely.
-- a part left unanswered gets only its `00`: no comment or cross, since there is
-  no writing to correct.
+- a part left unattempted (blank, or just its label) gets no mark at all, not even
+  `00`: its 0 is implied;
+- every score is underlined by hand, rising slightly to the right, in one of four
+  styles (straight, swoosh, double, flick; `scoreLineStrokes`).
 
 Udvash's rules for answers rejected on sight (`packages/annotate/src/rules.ts`
 holds the exact comments, and `finish` checks them word for word):

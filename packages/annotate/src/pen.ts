@@ -277,3 +277,48 @@ export function strikeStroke(box: Rect, rand: Random): Stroke[] {
   const press = (t: number) => (t < 0.1 ? lerp(0.5, 0.9, t / 0.1) : lerp(0.9, 0.35, (t - 0.1) / 0.9))
   return [curve(a, bowed(a, b, 0.03 + jitter(rand) * 0.02), b, press, 32)]
 }
+
+/** The ways a score is underlined, as a teacher might: see `scoreLineStrokes`. */
+export const SCORE_LINES = ["straight", "swoosh", "double", "flick"] as const
+export type ScoreLine = (typeof SCORE_LINES)[number]
+
+/**
+ * The line under a score, from `x1` to `x2` at height `y`, rising slightly to
+ * the right (3–7°). `size` is the number's font size. Without `variant`, one is
+ * picked from `rand`, so a page shows a natural mix.
+ *  - straight: one firm stroke, lifting at the end;
+ *  - swoosh: a shallow smile, its tail lifting up;
+ *  - double: two strokes, the second shorter and a little lower;
+ *  - flick: a stroke ending in a short upward flick.
+ */
+export function scoreLineStrokes(x1: number, x2: number, y: number, size: number, rand: Random, variant?: ScoreLine): Stroke[] {
+  const kind = variant ?? SCORE_LINES[Math.floor(rand() * SCORE_LINES.length)]!
+  const rise = Math.tan(radians(3 + rand() * 4))
+  // Tilt about the left end: further right sits higher (y points down).
+  const tilt = (s: Stroke): Stroke => s.map(([x, py, p]) => [x, py - (x - x1) * rise, p])
+  const len = x2 - x1
+  const press = (t: number) => (t < 0.12 ? lerp(0.5, 0.9, t / 0.12) : lerp(0.9, 0.35, (t - 0.12) / 0.88))
+  const line = (from: number, to: number, at: number, bow: number): Stroke => {
+    const a: Vec = [from, at + jitter(rand) * size * 0.04]
+    const b: Vec = [to, at + jitter(rand) * size * 0.04]
+    return curve(a, bowed(a, b, bow), b, press, 20)
+  }
+  switch (kind) {
+    case "straight":
+      return [tilt(line(x1, x2, y, jitter(rand) * 0.015))]
+    case "swoosh": {
+      const body = line(x1, x2 - len * 0.12, y, 0.05)
+      const end = body[body.length - 1]!
+      const tail = curve([end[0], end[1]], [end[0] + len * 0.08, end[1]], [x2, end[1] - size * 0.28], (t) => lerp(0.4, 0.15, t), 8)
+      return [tilt([...body, ...tail.slice(1)])]
+    }
+    case "double":
+      return [tilt(line(x1, x2, y, jitter(rand) * 0.02)), tilt(line(x1 + len * 0.1, x2 - len * 0.1, y + size * 0.24, jitter(rand) * 0.02))]
+    case "flick": {
+      const body = line(x1, x2, y, jitter(rand) * 0.015)
+      const end = body[body.length - 1]!
+      const flick = curve([end[0], end[1]], [end[0] + size * 0.06, end[1] - size * 0.08], [end[0] + size * 0.1, end[1] - size * 0.34], (t) => lerp(0.45, 0.1, t), 6)
+      return [tilt([...body, ...flick.slice(1)])]
+    }
+  }
+}

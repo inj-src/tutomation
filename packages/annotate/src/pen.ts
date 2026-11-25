@@ -212,29 +212,45 @@ export function underlineStroke(x1: number, x2: number, y: number, rand: Random)
   return [curve(a, bowed(a, b, -0.02 + jitter(rand) * 0.015), b, press, 28)]
 }
 
+/** The ways a word is ringed, as a teacher might: see \`ovalStroke\`. */
+export const OVALS = ["loop", "double", "open", "lopsided"] as const
+export type OvalStyle = (typeof OVALS)[number]
+
 /**
- * An oval round a word: one loop that starts near the upper left, goes round
- * once and overshoots its start a little, with a slight wobble in its radius.
- * Wide ovals (`rx > 2.2 * ry`) use a gentle superellipse so corners stay inside
- * without the horizontal ends flaring far into neighbouring words.
+ * An oval round a word, starting near the upper left and going round
+ * counter-clockwise, with a slight wobble in its radius. Wide ovals
+ * (\`rx > 2.2 * ry\`) use a gentle superellipse so corners stay inside without
+ * the ends flaring into neighbouring words. Without \`style\`, one is picked
+ * from \`rand\`, so a page shows a natural mix:
+ *  - loop: once round, overshooting its start a little;
+ *  - double: round again, the second pass a touch wider and lighter;
+ *  - open: stops just short of its start, leaving a small gap;
+ *  - lopsided: fuller on one side, its tail pulling out past the start.
+ * The radius never dips below the one asked for, so the word stays inside.
  */
-export function ovalStroke(cx: number, cy: number, rx: number, ry: number, rand: Random): Stroke[] {
-  const tilt = -0.03 + jitter(rand) * 0.05
+export function ovalStroke(cx: number, cy: number, rx: number, ry: number, rand: Random, style?: OvalStyle): Stroke[] {
+  const kind = style ?? OVALS[Math.floor(rand() * OVALS.length)]!
+  const tilt = -0.03 + jitter(rand) * 0.06
   const start = Math.PI * (1.1 + jitter(rand) * 0.1)
-  const sweep = -(Math.PI * 2 + 0.3 + rand() * 0.25) // counter-clockwise on screen
-  const phase = rand() * Math.PI * 2
+  const turn = Math.PI * 2
+  const sweep = -(kind === "double" ? turn * (1.5 + rand() * 0.2) : kind === "open" ? turn - 0.35 - rand() * 0.25 : turn + 0.3 + rand() * 0.25)
+  const phase = rand() * turn
   const exp = rx > ry * 2.2 ? 0.78 : 1
   const shape = (v: number) => (exp === 1 ? v : Math.sign(v) * Math.abs(v) ** exp)
-  const n = 72
+  const n = kind === "double" ? 110 : 72
   const points: Stroke = []
   for (let i = 0; i <= n; i++) {
     const t = i / n
     const angle = start + sweep * t
+    const turned = (Math.abs(sweep) * t) / turn
     // Wobble, plus a slight outward drift so the overshoot does not retrace the start.
-    const r = 1 + 0.03 * Math.sin(2 * angle + phase) + 0.05 * t
+    let r = 1 + 0.03 * Math.sin(2 * angle + phase) + 0.05 * t
+    if (kind === "double") r += turned > 1 ? 0.07 * (turned - 1) * 2 : 0
+    if (kind === "lopsided") r += 0.08 * (1 + Math.cos(angle - phase)) + (t > 0.85 ? 0.5 * (t - 0.85) : 0)
     const x = shape(Math.cos(angle)) * rx * r
     const y = shape(Math.sin(angle)) * ry * r
-    const press = t < 0.1 ? lerp(0.4, 0.8, t / 0.1) : t > 0.85 ? lerp(0.8, 0.2, (t - 0.85) / 0.15) : 0.8
+    const lift = kind === "double" && turned > 1 ? 0.7 : 0.8
+    const press = t < 0.1 ? lerp(0.4, 0.8, t / 0.1) : t > 0.85 ? lerp(lift, 0.2, (t - 0.85) / 0.15) : lift
     points.push([cx + x * Math.cos(tilt) - y * Math.sin(tilt), cy + x * Math.sin(tilt) + y * Math.cos(tilt), press])
   }
   return [points]

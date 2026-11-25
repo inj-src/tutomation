@@ -48,6 +48,7 @@ export interface Ctx2D {
   closePath(): void
   fillRect(x: number, y: number, w: number, h: number): void
   fillText(text: string, x: number, y: number): void
+  strokeText(text: string, x: number, y: number): void
   measureText(text: string): { width: number }
   lineWidth: number
   lineCap: string

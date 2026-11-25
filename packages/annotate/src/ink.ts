@@ -18,7 +18,14 @@ export interface InkMap {
   mask: Uint8Array
   /** Summed-area table of `mask`, (width+1)×(height+1), for counting ink in any box at once. */
   sum: Float64Array
+  /** Summed-area table of the pixels that are not paper at all: the desk, a laptop or a dark frame around the photo. */
+  off: Float64Array
+  /** The paper's colour (median RGB), for the outline that keeps text readable over writing. */
+  paper: [number, number, number]
 }
+
+/** Background, not paper: darker than this share of the paper's brightness, over a whole neighbourhood (a pen stroke is too thin to darken it). */
+const OFF_PAGE = 0.55
 
 /**
  * Adaptive threshold: a pixel is ink when it is clearly darker than the average
@@ -35,7 +42,10 @@ export function inkMap(page: Pixels, options: InkOptions = DEFAULT_INK): InkMap 
   }
   const lumSum = summedArea(lum, w, h)
 
+  const paper = medianColour(page)
+  const paperLum = 0.299 * paper[0] + 0.587 * paper[1] + 0.114 * paper[2]
   const mask = new Uint8Array(w * h)
+  const offMask = new Uint8Array(w * h)
   const r = options.radius
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -43,13 +53,36 @@ export function inkMap(page: Pixels, options: InkOptions = DEFAULT_INK): InkMap 
       const red = data[i * 4]!
       const green = data[i * 4 + 1]!
       const blue = data[i * 4 + 2]!
-      if (red > green + 50 && red > blue + 50) continue
       const box = { x1: Math.max(0, x - r), y1: Math.max(0, y - r), x2: Math.min(w, x + r + 1), y2: Math.min(h, y + r + 1) }
       const mean = boxSum(lumSum, w, box) / ((box.x2 - box.x1) * (box.y2 - box.y1))
+      if (mean < paperLum * OFF_PAGE && lum[i]! < paperLum * OFF_PAGE) offMask[i] = 1
+      if (red > green + 50 && red > blue + 50) continue
       if (lum[i]! < mean - options.contrast) mask[i] = 1
     }
   }
-  return { width: w, height: h, mask, sum: summedArea(mask, w, h) }
+  return { width: w, height: h, mask, sum: summedArea(mask, w, h), off: summedArea(offMask, w, h), paper }
+}
+
+/** Per-channel median of about 20k sampled pixels: the paper, on any page that is mostly paper. */
+function medianColour({ width, height, data }: Pixels): [number, number, number] {
+  const total = width * height
+  const stride = Math.max(1, Math.floor(total / 20000))
+  const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)]
+  let n = 0
+  for (let i = 0; i < total; i += stride, n++) for (let c = 0; c < 3; c++) hist[c]![data[i * 4 + c]!]!++
+  const median = hist.map((hc) => {
+    let seen = 0
+    for (let v = 0; v < 256; v++) if ((seen += hc[v]!) * 2 >= n) return v
+    return 255
+  })
+  return [median[0]!, median[1]!, median[2]!]
+}
+
+/** Number of non-paper (background) pixels inside `box`. */
+export function offIn(ink: InkMap, box: Rect) {
+  const clipped = clip(box, ink.width, ink.height)
+  if (clipped.x2 <= clipped.x1 || clipped.y2 <= clipped.y1) return 0
+  return boxSum(ink.off, ink.width, clipped)
 }
 
 /** Number of ink pixels inside `box`. */
@@ -165,6 +198,8 @@ export function overlapArea(box: Rect, taken: readonly Rect[]) {
 /** Cost weights: red marks are avoided even more firmly than the student's writing. */
 const INK_COST = 10
 const TAKEN_COST = 30
+/** Per pixel of background under a text box: red on a dark desk is unreadable, so this outweighs even dense writing. */
+const OFF_COST = 4
 
 /**
  * Finds blank paper for a comment of `size` near `target`: the ring of spots
@@ -201,7 +236,7 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
     // Extra drag past a tenth of the page width, so comments stay visually attached to their line instead of jumping across sections.
     const near = ink.width / 10
     const drift = dist > near ? (dist - near) * 1.2 : 0
-    return inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + dist + drift
+    return inkIn(ink, c) * INK_COST + offIn(ink, c) * OFF_COST + overlapArea(c, taken) * TAKEN_COST + dist + drift
   }
   if (!inside.length) {
     const box = clip({ x1: target.x2 + gap, y1: cy, x2: target.x2 + gap + size.w, y2: cy + size.h }, ink.width, ink.height)
@@ -238,8 +273,10 @@ export function scoreSpot(
   taken: readonly Rect[] = [],
   gap = 6,
   others: readonly Rect[] = [],
+  edge = 4,
 ): Rect {
-  const pad = 4
+  // Kept this far inside the page: a number at the very edge looks cut off.
+  const pad = edge
   // `inLine`: the spot starts a line of its own (under or above the part), so writing
   // to its right is another line's and counts as crowding. Beside the part, the paper
   // between the spot and the part counts instead: at the page edge next to a second
@@ -253,7 +290,7 @@ export function scoreSpot(
     }
   }
   // Left of the part, the page's left edge, and slightly inset (dodges a printed box border).
-  const left = [part.x1 - gap - size.w, pad, 14]
+  const left = [part.x1 - gap - size.w, pad, pad + 10]
   const step = Math.max(4, Math.round(size.h / 2))
   for (const x of left) push(x, part.y1, 0)
   for (const dy of [gap, gap + size.h / 2]) for (const x of [part.x1, ...left]) push(x, part.y2 + dy, 10, true)
@@ -265,7 +302,7 @@ export function scoreSpot(
     const around = clip({ x1: c.x1 - gap / 2, y1: c.y1 - size.h / 2, x2: c.x2 + reach, y2: c.y2 + size.h / 2 }, ink.width, ink.height)
     const cy = (c.y1 + c.y2) / 2
     const misleading = others.some((o) => cy >= o.y1 && cy <= o.y2) ? size.w * size.h * INK_COST * 0.5 : 0
-    return inkIn(ink, c) * INK_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + misleading + bias
+    return inkIn(ink, c) * INK_COST + offIn(ink, c) * OFF_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + misleading + bias
   }
   return options.reduce((best, o) => (cost(o) < cost(best) ? o : best)).box
 }
@@ -301,14 +338,8 @@ export function isSingleColour(pixels: Pixels): boolean {
   const total = width * height
   if (!total) return false
   const stride = Math.max(1, Math.floor(total / 20000))
-  const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)]
-  let n = 0
-  for (let i = 0; i < total; i += stride, n++) for (let c = 0; c < 3; c++) hist[c]![data[i * 4 + c]!]!++
-  const median = hist.map((h) => {
-    let seen = 0
-    for (let v = 0; v < 256; v++) if ((seen += h[v]!) * 2 >= n) return v
-    return 255
-  })
+  const n = Math.ceil(total / stride)
+  const median = medianColour(pixels)
   if (Math.min(...median) > 200) return false
   // Real pages measured (2026-11-25): at most 96% of pixels within 12 of the median colour,
   // and at least 1.3% far from it (writing, ruled lines). A flat upload: 100% and 0%.

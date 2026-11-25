@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSolver, type Canvas, type CanvasContext, type Platform } from "./solver"
 
-/** `fill` is every channel of every pixel the pages read back as: 255 white paper, 0 a black upload fault. */
-function mockPlatform(fill = 255): { platform: Platform; encodedFormats: string[] } {
+/** `fill` is every channel of every pixel the pages read back as (255 white paper, 0 a black upload fault), or that value per row. */
+function mockPlatform(fill: number | ((y: number) => number) = 255): { platform: Platform; encodedFormats: string[] } {
   const encodedFormats: string[] = []
   const makeCanvas = (width: number, height: number): Canvas => {
     const ctx: CanvasContext = {
@@ -20,12 +20,17 @@ function mockPlatform(fill = 255): { platform: Platform; encodedFormats: string[
       stroke() {},
       fillRect() {},
       fillText() {},
+      strokeText() {},
       measureText: (t: string) => ({ width: t.length * 10 }),
       translate() {},
       rotate() {},
       setTransform() {},
       drawImage() {},
-      getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(fill) }),
+      getImageData: (_x, _y, w, h) => {
+        const data = new Uint8ClampedArray(w * h * 4)
+        for (let y = 0; y < h; y++) data.fill(typeof fill === "number" ? fill : fill(y), y * w * 4, (y + 1) * w * 4)
+        return { width: w, height: h, data }
+      },
       lineWidth: 2,
       lineCap: "round",
       lineJoin: "round",
@@ -157,4 +162,23 @@ describe("createSolver", () => {
     const marks = solver.pages()[0]!.marks
     expect(marks.map((m) => m.text)).toEqual(["Please Contact with-01313368707/01713236955", "0"])
   })
+
+  it("sends comments written over the writing back once before finishing", async () => {
+    // Writing edge to edge: a dark line every 8 px.
+    const { platform } = mockPlatform((y) => (y % 8 === 0 ? 0 : 255))
+    const solver = createSolver({ platform, pages: [{ width: 600, height: 240 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const finish = solver.tools.find((t) => t.name === "finish")!
+    const marks = [
+      { kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 90 }, text: "1" },
+      { kind: "comment", box: { x1: 20, y1: 40, x2: 60, y2: 50 }, text: "Show the radical chain steps here" },
+    ]
+    const placed = await annotate.execute({ page: 1, marks } as never)
+    expect(placed).toMatchObject({ text: expect.stringContaining("no blank paper") })
+    const input = { marks: 1, summary: "s", confidence: 0.9, flags: [] }
+    expect(await finish.execute(input as never)).toMatch(/^Error: Page 1 has no blank paper/)
+    expect(await finish.execute(input as never)).toBe("Recorded.")
+  })
 })
+

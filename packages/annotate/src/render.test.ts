@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { inkMap, overlapArea } from "./ink"
-import { bounds, SCORE_LINES } from "./pen"
+import { bounds, OVALS, ovalStroke, SCORE_LINES, seeded } from "./pen"
 import { formatMark, placeMarks } from "./render"
 import type { Ctx2D } from "./types"
 
@@ -20,6 +20,7 @@ const mockCtx = (width: number, height: number): Ctx2D =>
     stroke() {},
     fillRect() {},
     fillText() {},
+    strokeText() {},
     measureText: (t: string) => ({ width: t.length * 10 }),
     lineWidth: 2,
     lineCap: "round",
@@ -131,6 +132,41 @@ describe("score underline", () => {
       expect(b.y2).toBeLessThanOrEqual(text.y2 + 2)
       expect(b.x2 - b.x1).toBeGreaterThan(30 * 0.8)
       expect(main.at(-1)![1]).toBeLessThan(main[0]![1])
+    }
+  })
+})
+
+describe("comment on a crowded page", () => {
+  // Writing edge to edge: a dark line every 8 px.
+  const crowded = (w: number, h: number) => {
+    const data = new Uint8ClampedArray(w * h * 4).fill(255)
+    for (let y = 0; y < h; y += 8) for (let x = 0; x < w; x++) data.fill(0, ((y * w + x) * 4), (y * w + x) * 4 + 3)
+    return inkMap({ width: w, height: h, data })
+  }
+  const comment = { kind: "comment" as const, text: "Show the radical chain steps here", box: { x1: 20, y1: 40, x2: 60, y2: 50 } }
+
+  it("shrinks and outlines the text in the paper's colour", () => {
+    const [p] = placeMarks(mockCtx(600, 240), crowded(600, 240), [comment], { snap: false })
+    expect(p!.textScale).toBeLessThan(1)
+    expect(p!.outline).toBe("rgb(255, 255, 255)")
+  })
+
+  it("leaves text on blank paper as it is", () => {
+    const blank = inkMap({ width: 600, height: 240, data: new Uint8ClampedArray(600 * 240 * 4).fill(255) })
+    const [p] = placeMarks(mockCtx(600, 240), blank, [comment], { snap: false })
+    expect(p!.textScale).toBe(1)
+    expect(p!.outline).toBeUndefined()
+  })
+})
+
+describe("ovals", () => {
+  it("every style keeps the word inside the ring", () => {
+    for (const style of OVALS) {
+      for (let seed = 1; seed <= 20; seed++) {
+        const [points] = ovalStroke(200, 100, 60, 20, seeded(seed), style)
+        // Tilt is a few degrees, so the normalised radius stays close to at least 1.
+        for (const [x, y] of points!) expect(Math.hypot((x - 200) / 60, (y - 100) / 20)).toBeGreaterThan(0.93)
+      }
     }
   })
 })

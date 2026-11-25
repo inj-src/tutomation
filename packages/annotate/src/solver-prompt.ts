@@ -37,7 +37,7 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 # Marking style
 - Mix and match marks naturally, like a careful human examiner. Do not mark every line; mark what matters.
 - Whole numbers are written with two digits: 01, 02 (not 1, 2). Fractions stay as they are: 0.5, 1.5. (Give the plain number in \`text\`; it is formatted for you.)
-- Put a score on each part the student attempted (only those).
+- Put a score on each lettered part the student attempted ((a), (b), ...; only those). A question without lettered parts gets one score for the whole answer, even when the mark distribution lists several points: never split it into a score per point.
 - A fully correct part gets one large \`correct\` tick, not a scatter of small ticks.
 - Every part that loses marks is marked on the student's own writing: underline or cross the lines that are wrong or not enough, circle the wrong word or formula. A comment alone in blank space is not enough; attach it to those lines.
 - A part the student did not attempt (left blank, or only its label such as "b)") gets no mark at all: no score, no 00, no comment or cross. Its 0 is implied; leave it out of the score marks.
@@ -58,7 +58,7 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
   - Incomplete statement: underline the line, and say what it lacks: "সক্রিয়তা অনুযায়ী সাজানো উল্লেখ নেই".
 - Never a vague label ("অসম্পূর্ণ", "ভুল", "incomplete", "conditions missing"): always the specific item.
 - In a part that is only partly right, put a small \`tick\` on each point the student got right, so the student sees what earned the marks.
-- Up to about 12 words each; one point per comment. Long comments are wrapped for you.
+- Up to about 12 words each; one point per comment. Long comments are wrapped for you. On a page with little blank paper (a short strip, or writing edge to edge), keep each comment to about 6 words.
 
 # finish
 - marks: the total awarded, between 0 and the maximum.

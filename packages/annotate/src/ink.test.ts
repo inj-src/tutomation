@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { blankSpot, inkMap, isSingleColour, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { blankSpot, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -97,5 +97,26 @@ describe("single-colour pages", () => {
     const written = filled([168, 170, 176])
     for (let i = 0; i < written.data.length / 4; i += 50) written.data.set([40, 40, 60], i * 4)
     expect(isSingleColour(written)).toBe(false)
+  })
+})
+
+describe("background around the photo", () => {
+  // The left third is a dark desk; the paper starts at x = 150.
+  const ink = page(400, 400, [{ x1: 0, y1: 0, x2: 150, y2: 400 }])
+
+  it("is not paper, but is not writing either", () => {
+    expect(offIn(ink, { x1: 20, y1: 20, x2: 120, y2: 380 })).toBeGreaterThan(100 * 300)
+  })
+
+  it("keeps a comment off it", () => {
+    const { box } = blankSpot(ink, { x1: 160, y1: 100, x2: 250, y2: 120 }, { w: 80, h: 24 })
+    expect(offIn(ink, box)).toBe(0)
+  })
+
+  it("keeps a score off it, and inside the page edge", () => {
+    const box = scoreSpot(ink, { x1: 155, y1: 100, x2: 380, y2: 200 }, { w: 40, h: 24 }, [], 6, [], 12)
+    expect(offIn(ink, box)).toBe(0)
+    const plain = scoreSpot(blankPage(400, 400), { x1: 2, y1: 100, x2: 380, y2: 200 }, { w: 40, h: 24 }, [], 6, [], 12)
+    expect(plain.x1).toBeGreaterThanOrEqual(12)
   })
 })

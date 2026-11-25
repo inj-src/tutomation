@@ -113,9 +113,9 @@ oldest image, the sample answer (found 2026-11-25). Its JS tools:
 |---|---|
 | `rotate(page, 90/180/270)` | the model decides orientation; returns the upright page with the grid |
 | `zoom(page, x1, y1, x2, y2)` | returns that region with a finer grid, still in page units |
-| `annotate(page, marks[], preview?)` | sets the page's marks; returns text only, or the rendered page when asked or when a comment or score lands on writing |
+| `annotate(page, marks[], preview?)` | sets the page's marks; returns text only, or the rendered page when asked or when a comment had to cover writing (then it asks for that comment shorter) |
 | `preview(page)` | returns the rendered page exactly as it would be submitted |
-| `finish(marks, summary, confidence, flags)` | ends the run; refused if marks are out of range, no page has a mark, or the scores do not add up |
+| `finish(marks, summary, confidence, flags)` | ends the run; refused if marks are out of range, no page has a mark, or the scores do not add up; refused once while a comment still covers writing |
 
 The solver usually annotates every page and finishes in one reply.
 
@@ -139,12 +139,22 @@ The solver usually annotates every page and finishes in one reply.
      cover much of another red mark (a slight touch is fine); comments are not
      snapped but placed in the nearest blank area so they never cover
      handwriting.
+- **Crowded pages.** With no blank paper near it, a comment first tries a
+  narrower wrap (down to a side margin) and a font 15% smaller. Text that still
+  crosses writing is outlined in the paper's own colour so it stays readable.
+  If more than 2.5% of a comment's box is writing (`CROWDED`), the solver is
+  sent back once to shorten it to about 6 words, merge it or drop it. Measured
+  2026-11-25: clean comments cover under 1%, ones written over a line 3–8%.
+- **Background** around the photo (the desk, a laptop, a dark frame) is found
+  as whole neighbourhoods much darker than the paper. Text never goes there:
+  red on a dark desk cannot be read.
 - **Scores** go where they plainly belong to their part: in the left margin
   beside its first line, else in the free space just under its last line, else
   beside a lower line; above the part only as a last resort. A spot squeezed
   between lines, or with another answer's writing beside it, loses to open
   paper. A spot level with another graded part is avoided, since it would read
-  as that part's score.
+  as that part's score. Scores stay half a font size inside the page and keep
+  half a line of clear paper round each other.
 - **Size.** Text, pen width and tick, cross and oval sizes scale with the page:
   sized for an 800-px-wide page and scaled by width (pages are shown at the
   width of their frame). A short strip of a line or two is drawn up to a quarter
@@ -174,8 +184,13 @@ Carried over from v1, to be refined later:
   correct portions where useful; mix freely.
 - a part left unattempted (blank, or just its label) gets no mark at all, not even
   `00`: its 0 is implied;
+- one score per lettered part; a question without lettered parts gets one score,
+  never one per mark-distribution point;
 - every score is underlined by hand, rising slightly to the right, in one of four
-  styles (straight, swoosh, double, flick; `scoreLineStrokes`).
+  styles (straight, swoosh, double, flick; `scoreLineStrokes`);
+- circled words get one of four hand-drawn rings, mixed across the page (once
+  round, twice round, left open, lopsided with a tail; `ovalStroke`), always
+  wide enough that the word stays inside.
 
 Udvash's rules for answers rejected on sight (`packages/annotate/src/rules.ts`
 holds the exact comments, and `finish` checks them word for word):

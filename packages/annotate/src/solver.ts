@@ -1,6 +1,6 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
 import { inkMap, isSingleColour, type InkMap } from "./ink"
-import { drawMarks, placeMarks, type PlacedMark } from "./render"
+import { coverage, CROWDED, drawMarks, placeMarks, type PlacedMark } from "./render"
 import { FLAGS, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { SOLVER_INSTRUCTIONS } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
@@ -38,8 +38,10 @@ export interface Platform {
 
 /** Images sent to the model use JPEG (5–6× smaller than lossless PNG, preventing libfx image eviction). */
 const MODEL_JPEG_QUALITY = 0.82
-/** A placed score/comment covering more ink pixels than this triggers an automatic visual preview. */
-const HEAVY_INK_OVERLAP = 80
+
+/** What the solver is told when a page has no blank paper left for some comments. */
+const crowdedAdvice = (page: number, texts: string[]) =>
+  `Page ${page} has no blank paper left for ${texts.length === 1 ? "this comment" : "these comments"}, so ${texts.length === 1 ? "it is" : "they are"} written over the student's writing: ${texts.map((t) => `"${t}"`).join(", ")}. Shorten each to about 6 words, merge two into one, or drop the least important (its point can go in another comment), and call annotate for page ${page} again with all its marks.`
 
 export interface SolverOptions {
   /** Tighten marks to the student's ink. */
@@ -67,6 +69,8 @@ interface Page {
   /** Marks placed by code, not the solver: the comment on a single-colour page. */
   fixed: Mark[]
   ink?: InkMap
+  /** Comments the last \`annotate\` had to write over the student's writing. */
+  crowded?: string[]
 }
 
 /** A tool result with images, in libfx's shape (`libfx.tool-result`). */
@@ -98,6 +102,8 @@ export function createSolver(input: {
   let result: SolverResult | null = null
   let maxMarks: number | undefined
   let flow: ScriptFlow | undefined
+  /** Whether \`finish\` has already sent crowded comments back once. */
+  let pushedBack = false
   /** Pages that arrived as one flat colour (upload faults), 1-based. */
   const flat = () => pages.flatMap((p, i) => (p.fixed.length ? [i + 1] : []))
 
@@ -217,15 +223,16 @@ export function createSolver(input: {
         const { canvas, placed } = rendered(page)
         const snappable = placed.filter((p) => ["underline", "circle", "tick", "cross"].includes(p.mark.kind))
         const snapped = snappable.filter((p) => p.snapped).length
-        const crowded = placed.filter((p) => (p.textInk ?? 0) > HEAVY_INK_OVERLAP)
+        const ink = inkOf(page)
+        page.crowded = placed.filter((p) => p.mark.kind === "comment" && p.textBox && coverage(ink, p.textBox) > CROWDED).map((p) => p.mark.text ?? "")
         const note = [
           `Page ${n}: ${marks.length} marks placed`,
           ...(snappable.length ? [`(${snapped}/${snappable.length} snapped to ink)`] : []),
-          ...(crowded.length ? [`— warning: ${crowded.length} text mark(s) overlapped writing`] : []),
         ].join(" ")
-        if (preview || crowded.length > 0) {
-          return image(`${note}. Check that each sits cleanly on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
+        if (page.crowded.length) {
+          return image(`${note}. ${crowdedAdvice(n, page.crowded)}`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
         }
+        if (preview) return image(`${note}. Check that each sits cleanly on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
         return `${note}.`
       },
     },
@@ -276,6 +283,12 @@ export function createSolver(input: {
           if (Math.abs(sum - input.marks) > 0.01) {
             return `Error: your score marks on the pages (${scores.join(" + ")} = ${sum}) do not match finish.marks (${input.marks}). Fix the score marks or total and call finish again.`
           }
+        }
+        // Crowded comments are sent back once: a second attempt is accepted as the best the page allows.
+        const crowded = pages.map((p, i) => ({ n: i + 1, texts: p.crowded ?? [] })).filter((p) => p.texts.length)
+        if (crowded.length && !pushedBack) {
+          pushedBack = true
+          return `Error: ${crowded.map((p) => crowdedAdvice(p.n, p.texts)).join(" ")} Then call finish again.`
         }
         result = flat().length && !input.flags.includes("upload-error") ? { ...input, flags: [...input.flags, "upload-error"] } : input
         // Let the tool call complete first, then the host may end the turn.

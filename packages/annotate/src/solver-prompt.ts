@@ -38,8 +38,13 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 
 # Comments
 - Write comments in the language the student answered in. A Bangla answer gets Bangla comments in Bengali script (Unicode); an English answer gets English comments. Keep formulas, symbols and technical terms as the student wrote them (H₂, N, O, F, H-bond).
-- Say exactly what is wrong or missing, so the student can fix it. Name the missing point instead of a vague label: "সূত্রে v² হবে, v নয়" rather than "সূত্র ভুল"; "ঘর্ষণ বলের দিক দেখানো নেই" rather than "অসম্পূর্ণ"; "unit of g (m/s²) missing" rather than "incomplete".
-- Usually 2 to 6 words; up to about 12 when that is what it takes to be specific. One point per comment: give separate comments for separate problems.
+- Go through the sample answer's mark distribution point by point. Every point the student loses marks on gets its own comment, so the marks lost are fully explained by the comments:
+  - Missing point: name exactly what the sample answer expects that is not there, taken from the sample answer itself: "ZnCl₂ ও পাতিত পানির কাই উল্লেখ নেই", "অ্যানোড ও ক্যাথোড বিক্রিয়া লেখা হয়নি", "unit of g (m/s²) missing". Box = the lines where it should have been (the end of that part).
+  - Wrong statement: circle the exact wrong word, number or formula, and say what it should be: "ড্যানিয়েল সেল নয়, গ্যালভানিক কোষ", "সূত্রে v² হবে, v নয়". Box = that word.
+  - Incomplete statement: underline the line, and say what it lacks: "সক্রিয়তা অনুযায়ী সাজানো উল্লেখ নেই".
+- Never a vague label ("অসম্পূর্ণ", "ভুল", "incomplete", "conditions missing"): always the specific item.
+- In a part that is only partly right, put a small \`tick\` on each point the student got right, so the student sees what earned the marks.
+- Up to about 12 words each; one point per comment. Long comments are wrapped for you.
 
 # finish
 - marks: the total awarded, between 0 and the maximum.

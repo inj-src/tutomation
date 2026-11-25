@@ -19,7 +19,7 @@ Side panel                           Udvash tab (content script)
 │  just-bash workspace with  │        │  submit POST)               │
 │  custom commands           │        │ approval dialog (shadcn in  │
 │ solver: createFxAgent      │        │  createShadowRootUi)        │
-│  (fx-core.wasm), gpt-6.1-sol        └─────────────────────────────┘
+│  (fx-core.wasm), gpt-6.2-sol        └─────────────────────────────┘
 │ codex bridge (lib/codex-bridge.ts)
 └────────────┬──────────────┘
              │ AI Gateway protocol → AI SDK doStream, in the extension
@@ -90,9 +90,15 @@ was an assumption, so there is no cutoff. Instead:
 
 ## Solver
 
-A fresh headless `createFxAgent` on `gpt-6.1-sol` (effort high) per script,
+A fresh headless `createFxAgent` on `gpt-6.2-sol` (effort low) per script,
 running in the side panel with libfx's own `codex` provider and the teacher's
-ChatGPT login (works from an extension page; verified live). The solver's page
+ChatGPT login (works from an extension page; verified live). `SolverModel`
+(`packages/annotate/src/models.ts`) can instead route it through the local CLI
+proxy (OpenAI Chat Completions, effort as a model-name suffix). Gemini 4
+Hydrogen (high) was tried that way on 2026-11-25: much more specific comments,
+about 2× slower; its commenting pattern was then written into the solver prompt
+(one comment per lost point, naming the sample answer's missing item; circle
+and correct wrong words; ticks on the points that earned marks). The solver's page
 state and tools live in `packages/annotate/src/solver.ts` behind a small canvas
 `Platform`, shared by the Node prototype (`@napi-rs/canvas`) and the extension
 (`OffscreenCanvas`). Defaults: `snap` on, `previewGrid` off. Its first prompt

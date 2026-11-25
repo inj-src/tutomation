@@ -5,11 +5,13 @@ import { activity } from "./activity"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
 
 /**
- * The solver: the stronger model. Trying Gemini 4 Hydrogen (high) through the
- * local CLI proxy (2026-11-25). Before: `gpt-6.1-sol` at low effort on the
- * ChatGPT plan, `{ via: "codex", id: "gpt-6.1-sol", effort: "low" }`.
+ * The solver: the stronger model, on the ChatGPT plan. Effort low: on test
+ * scripts the time goes on round trips, not thinking. Gemini 4 Hydrogen (high)
+ * through the CLI proxy was tried on 2026-11-25 (better comments, 2× slower,
+ * stricter); its commenting pattern is now in the solver prompt. To use it:
+ * `{ via: "cliproxy", id: "gemini-4-hydrogen", effort: "high" }`.
  */
-const SOLVER_MODEL: SolverModel = { via: "cliproxy", id: "gemini-4-hydrogen", effort: "high" }
+const SOLVER_MODEL: SolverModel = { via: "codex", id: "gpt-6.2-sol", effort: "low" }
 
 /** The CLI proxy's client key, from `WXT_CLIPROXY_API_KEY` in apps/extension/.env.local (not committed). */
 function cliproxyKey() {

@@ -40,9 +40,12 @@ export function textOf(mark: Mark) {
 const fontSize = (width: number) => Math.round(Math.max(16, width / 36))
 const lineHeight = (width: number) => Math.round(fontSize(width) * 1.3)
 
-/** Bangla comments need a font with Bengali glyphs; Latin text and digits use the first family. */
+/**
+ * Latin text and digits use the first family; Bangla falls through to a
+ * Bengali font; superscript charges and the like (⁺ ⁻ ²) to Segoe UI or DejaVu.
+ */
 export function fontFor(width: number) {
-  return `bold ${fontSize(width)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, sans-serif`
+  return `bold ${fontSize(width)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, "Segoe UI", "DejaVu Sans", sans-serif`
 }
 
 /** Comments wider than this share of the page wrap onto more lines. */

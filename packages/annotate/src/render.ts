@@ -1,4 +1,4 @@
-import { blankSpot, leftSpot, snapToInk, type InkMap } from "./ink"
+import { blankSpot, inkIn, leftSpot, snapToInk, type InkMap } from "./ink"
 import { bounds, crossStrokes, ink, ovalStroke, seeded, seedOf, tickStrokes, underlineStroke, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
@@ -14,6 +14,8 @@ export interface PlacedMark {
   snapped: boolean
   /** Where the text goes, for comment and score. */
   textBox?: Rect
+  /** How many ink pixels `textBox` covers (0 = clean blank paper). */
+  textInk?: number
   /** The text as drawn: one line for a score, wrapped lines for a comment. */
   lines?: string[]
   /** The pen strokes, for every mark that is not text. */
@@ -71,34 +73,57 @@ const COMMENT_WIDTHS = [COMMENT_MAX_WIDTH, 0.28, 0.55]
 
 const penWidth = (width: number) => Math.max(2, width / 320)
 
+/** Shifts strokes minimally so they stay inside the page bounds (no clipped ticks/ovals at edges). */
+function clampStrokes(strokes: Stroke[], width: number, height: number, pad: number): Stroke[] {
+  if (!strokes.length) return strokes
+  const b = bounds(strokes)
+  let dx = 0
+  let dy = 0
+  if (b.x2 > width - pad) dx = width - pad - b.x2
+  if (b.x1 + dx < pad) dx = pad - b.x1
+  if (b.y2 > height - pad) dy = height - pad - b.y2
+  if (b.y1 + dy < pad) dy = pad - b.y1
+  if (dx === 0 && dy === 0) return strokes
+  return strokes.map((s) => s.map(([x, y, p]) => [x + dx, y + dy, p]))
+}
+
 /** The pen strokes for a non-text mark, in pixels. Seeded from its box, so the same marks draw the same way. */
-function strokesFor(mark: Mark, box: Rect, pen: number): Stroke[] {
+function strokesFor(mark: Mark, box: Rect, pen: number, width: number, height: number): Stroke[] {
   const rand = seeded(seedOf(box, mark.kind.length))
+  const w = box.x2 - box.x1
   const h = box.y2 - box.y1
   const cy = (box.y1 + box.y2) / 2
+  const pad = Math.ceil(pen * 2)
+  let raw: Stroke[]
   switch (mark.kind) {
     case "underline":
-      return underlineStroke(box.x1, box.x2, box.y2 + pen * 1.5, rand)
+      raw = underlineStroke(box.x1, box.x2, Math.min(box.y2 + pen * 1.5, height - pad), rand)
+      break
     case "circle": {
-      // An ellipse inscribed in the box would cut the word's corners (its start, end
-      // and top stroke). Scaling the half-sizes by √2 makes it pass through the box's
-      // corners, so it encloses the whole word; the pen's width keeps it off the ink.
-      const rx = ((box.x2 - box.x1) / 2) * Math.SQRT2 + pen
-      const ry = (h / 2) * Math.SQRT2 + pen
-      return ovalStroke((box.x1 + box.x2) / 2, cy, rx, ry, rand)
+      // Single words use a √2 ellipse so all corners stay inside; wide phrases
+      // use a gentler superellipse (in ovalStroke) so ends don't flare into adjacent words.
+      const wide = w > h * 2.2
+      const rx = (w / 2) * (wide ? 1.16 : Math.SQRT2) + pen
+      const ry = (h / 2) * (wide ? 1.32 : Math.SQRT2) + pen
+      raw = ovalStroke((box.x1 + box.x2) / 2, cy, rx, ry, rand)
+      break
     }
     case "tick":
-      return tickStrokes(Math.min(Math.max(h * 1.1, 22), 46), { left: box.x2 + pen * 2, cy }, rand)
+      raw = tickStrokes(Math.min(Math.max(h * 1.1, 22), 46), { left: box.x2 + pen * 2, cy }, rand)
+      break
     case "correct": {
       // The whole part is right: one large tick across its middle.
-      const size = Math.min(Math.max(Math.min(box.x2 - box.x1, h) * 0.55, 44), 160)
-      return tickStrokes(size, { cx: (box.x1 + box.x2) / 2, cy }, rand)
+      const size = Math.min(Math.max(Math.min(w, h) * 0.55, 44), 160)
+      raw = tickStrokes(size, { cx: (box.x1 + box.x2) / 2, cy }, rand)
+      break
     }
     case "cross":
-      return crossStrokes(Math.min(Math.max(h, 18), 40) * 0.75, box.x2 + pen * 2, cy, rand)
+      raw = crossStrokes(Math.min(Math.max(h, 18), 40) * 0.75, box.x2 + pen * 2, cy, rand)
+      break
     default:
       return []
   }
+  return clampStrokes(raw, width, height, pad)
 }
 
 /**
@@ -116,7 +141,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     // Marks about a whole part (correct, score) or placed in blank space (comment) are not snapped.
     const { box, snapped } =
       options.snap && SNAPPED.has(mark.kind) ? snapToInk(ink, target, margin) : { box: target, snapped: false }
-    const strokes = strokesFor(mark, box, pen)
+    const strokes = strokesFor(mark, box, pen, width, height)
     return { mark, box, snapped, ...(strokes.length ? { strokes } : {}) }
   })
   // What red ink already covers, padded by the pen.
@@ -135,6 +160,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   for (const p of placed.filter((p) => p.mark.kind === "score")) {
     p.lines = [textOf(p.mark)]
     p.textBox = leftSpot(ink, p.box, measure(p.lines), taken)
+    p.textInk = inkIn(ink, p.textBox)
     taken.push(p.textBox)
   }
   // A comment goes to blank paper next to its target, wrapped to whichever width fits best.
@@ -148,6 +174,7 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     }
     p.lines = best!.lines
     p.textBox = best!.spot.box
+    p.textInk = inkIn(ink, p.textBox)
     taken.push(p.textBox)
   }
   ctx.restore()

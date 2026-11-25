@@ -172,7 +172,7 @@ const TAKEN_COST = 30
  * student's ink or an earlier red mark costs far more than distance, so a
  * slightly farther clean spot wins. Returns the spot and its cost.
  */
-export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): { box: Rect; cost: number } {
+export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 8): { box: Rect; cost: number } {
   const cy = Math.round((target.y1 + target.y2) / 2 - size.h / 2)
   const cx = Math.round((target.x1 + target.x2) / 2 - size.w / 2)
   const candidates: Rect[] = []
@@ -183,22 +183,25 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
       at(target.x2 + gap, y)
       at(target.x1 - gap - size.w, y)
     }
-    for (const x of [cx, cx - shift * size.w * 0.5, cx + shift * size.w * 0.5]) {
-      at(x, target.y1 - gap - size.h)
-      at(x, target.y2 + gap)
+    for (const x of [cx, target.x1, target.x2 - size.w, cx - shift * size.w * 0.5, cx + shift * size.w * 0.5]) {
+      at(x, target.y1 - gap - size.h - dy * 0.5)
+      at(x, target.y2 + gap + dy * 0.5)
     }
   }
-  // Wider: a grid of spots within about a third of the page around the target.
+  // Wider: a grid of spots within about a quarter of the page around the target.
   const sx = Math.max(8, Math.round(size.w / 4))
   const sy = Math.max(8, Math.round(size.h / 3))
-  for (let y = target.y1 - ink.height * 0.2 - size.h; y <= target.y2 + ink.height * 0.2; y += sy) {
-    for (let x = target.x1 - ink.width * 0.3 - size.w; x <= target.x2 + ink.width * 0.3; x += sx) at(x, y)
+  for (let y = target.y1 - ink.height * 0.18 - size.h; y <= target.y2 + ink.height * 0.18; y += sy) {
+    for (let x = target.x1 - ink.width * 0.25 - size.w; x <= target.x2 + ink.width * 0.25; x += sx) at(x, y)
   }
-  const inside = candidates.filter((c) => c.x1 >= 0 && c.y1 >= 0 && c.x2 <= ink.width && c.y2 <= ink.height)
-  const cost = (c: Rect) =>
-    inkIn(ink, c) * INK_COST +
-    overlapArea(c, taken) * TAKEN_COST +
-    Math.hypot((c.x1 + c.x2) / 2 - (target.x1 + target.x2) / 2, (c.y1 + c.y2) / 2 - (target.y1 + target.y2) / 2)
+  const pad = 4
+  const inside = candidates.filter((c) => c.x1 >= pad && c.y1 >= pad && c.x2 <= ink.width - pad && c.y2 <= ink.height - pad)
+  const cost = (c: Rect) => {
+    const dist = Math.hypot((c.x1 + c.x2) / 2 - (target.x1 + target.x2) / 2, (c.y1 + c.y2) / 2 - (target.y1 + target.y2) / 2)
+    // Extra drag past 80 px so comments stay visually attached to their line instead of jumping across sections.
+    const drift = dist > 80 ? (dist - 80) * 1.2 : 0
+    return inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + dist + drift
+  }
   if (!inside.length) {
     const box = clip({ x1: target.x2 + gap, y1: cy, x2: target.x2 + gap + size.w, y2: cy + size.h }, ink.width, ink.height)
     return { box, cost: cost(box) }
@@ -216,20 +219,36 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
 }
 
 /**
- * Finds a spot for a part's score on its left: beside the part's first line,
- * moving down the part if that spot has writing, and falling back to the
- * page's left edge when the part starts at the margin.
+ * Finds a spot for a part's score on its left: beside the part's first line
+ * (or slightly above it beside a section heading), moving down if that spot
+ * has writing, and dodging printed box borders near the page edge.
  */
 export function leftSpot(ink: InkMap, part: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 6): Rect {
   const candidates: Rect[] = []
-  for (let y = part.y1; y <= Math.max(part.y1, part.y2 - size.h); y += Math.max(4, Math.round(size.h / 2))) {
-    for (const x1 of [part.x1 - gap - size.w, 4]) {
-      if (x1 >= 0) candidates.push({ x1, y1: y, x2: x1 + size.w, y2: y + size.h })
+  const pad = 4
+  const push = (x1: number, y1: number) => {
+    if (x1 >= pad && y1 >= pad && x1 + size.w <= ink.width - pad && y1 + size.h <= ink.height - pad) {
+      candidates.push({ x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x1) + size.w, y2: Math.round(y1) + size.h })
     }
   }
-  if (!candidates.length) return clip({ x1: 4, y1: part.y1, x2: 4 + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
-  // Ink covered dominates; then the higher spot, nearer the part's first line, wins.
-  const cost = (c: Rect) => inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + (c.y1 - part.y1) * 0.5 + (part.x1 - c.x2) * 0.05
+  const yStart = Math.max(pad, part.y1 - size.h)
+  const yEnd = Math.max(part.y1, part.y2 - size.h)
+  const step = Math.max(4, Math.round(size.h / 2))
+  // Left of the part, far-left margin, and slightly inset (dodges a printed box border near x=8).
+  const xs = [part.x1 - gap - size.w, pad, 14]
+  for (let y = yStart; y <= yEnd; y += step) {
+    for (const x1 of xs) push(x1, y)
+  }
+  // Fallback above-left / above-centre when the left side is crowded (e.g. a second column next to another part).
+  push(part.x1, part.y1 - gap - size.h)
+  push(Math.max(pad, part.x1 - size.w * 0.5), part.y1 - gap - size.h)
+  if (!candidates.length) return clip({ x1: pad, y1: part.y1, x2: pad + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
+  // Ink and existing red marks dominate; prefer beside the part's first line and to its left.
+  const cost = (c: Rect) => {
+    const dy = c.y1 < part.y1 ? (part.y1 - c.y1) * 0.8 : (c.y1 - part.y1) * 0.5
+    const abovePenalty = c.x1 >= part.x1 - 2 ? 35 : 0
+    return inkIn(ink, c) * INK_COST + overlapArea(c, taken) * TAKEN_COST + dy + Math.max(0, part.x1 - c.x2) * 0.05 + abovePenalty
+  }
   return candidates.reduce((best, c) => (cost(c) < cost(best) ? c : best))
 }
 

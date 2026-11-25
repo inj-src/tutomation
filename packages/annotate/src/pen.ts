@@ -215,12 +215,16 @@ export function underlineStroke(x1: number, x2: number, y: number, rand: Random)
 /**
  * An oval round a word: one loop that starts near the upper left, goes round
  * once and overshoots its start a little, with a slight wobble in its radius.
+ * Wide ovals (`rx > 2.2 * ry`) use a gentle superellipse so corners stay inside
+ * without the horizontal ends flaring far into neighbouring words.
  */
 export function ovalStroke(cx: number, cy: number, rx: number, ry: number, rand: Random): Stroke[] {
   const tilt = -0.03 + jitter(rand) * 0.05
   const start = Math.PI * (1.1 + jitter(rand) * 0.1)
   const sweep = -(Math.PI * 2 + 0.3 + rand() * 0.25) // counter-clockwise on screen
   const phase = rand() * Math.PI * 2
+  const exp = rx > ry * 2.2 ? 0.78 : 1
+  const shape = (v: number) => (exp === 1 ? v : Math.sign(v) * Math.abs(v) ** exp)
   const n = 72
   const points: Stroke = []
   for (let i = 0; i <= n; i++) {
@@ -228,8 +232,8 @@ export function ovalStroke(cx: number, cy: number, rx: number, ry: number, rand:
     const angle = start + sweep * t
     // Wobble, plus a slight outward drift so the overshoot does not retrace the start.
     const r = 1 + 0.03 * Math.sin(2 * angle + phase) + 0.05 * t
-    const x = Math.cos(angle) * rx * r
-    const y = Math.sin(angle) * ry * r
+    const x = shape(Math.cos(angle)) * rx * r
+    const y = shape(Math.sin(angle)) * ry * r
     const press = t < 0.1 ? lerp(0.4, 0.8, t / 0.1) : t > 0.85 ? lerp(0.8, 0.2, (t - 0.85) / 0.15) : 0.8
     points.push([cx + x * Math.cos(tilt) - y * Math.sin(tilt), cy + x * Math.sin(tilt) + y * Math.cos(tilt), press])
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { baselines, blankSpot, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { baselines, blankSpot, type Path, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -122,34 +122,47 @@ describe("background around the photo", () => {
 })
 
 describe("underlines follow the writing", () => {
+  const ends = (path: Path) => [path[0]!, path.at(-1)!] as const
+  /** Pixels of writing a path's centre line passes over. */
+  const crossed = (ink: ReturnType<typeof page>, path: Path) => {
+    let n = 0
+    for (let x = Math.ceil(path[0]![0]); x < path.at(-1)![0]; x++) {
+      const i = Math.max(1, path.findIndex(([px]) => px >= x))
+      const [ax, ay] = path[i - 1]!
+      const [bx, by] = path[i]!
+      const y = Math.round(bx === ax ? ay : ay + ((by - ay) * (x - ax)) / (bx - ax))
+      n += ink.mask[y * ink.width + x]!
+    }
+    return n
+  }
   /** A row of 10x20 "letters" starting at (x, y), each one `drop` px lower than the last. */
   const word = (x: number, y: number, count: number, drop = 0) =>
     Array.from({ length: count }, (_, i) => ({ x1: x + i * 14, y1: Math.round(y + i * drop), x2: x + i * 14 + 10, y2: Math.round(y + i * drop) + 20 }))
 
   it("tilts with a line that runs downhill", () => {
     const ink = page(400, 200, word(20, 40, 20, 1.5))
-    const segs = baselines(ink, { x1: 10, y1: 30, x2: 310, y2: 100 })
-    expect(segs).toHaveLength(1)
-    const [s] = segs
-    expect(s!.y2 - s!.y1).toBeGreaterThan(15)
+    const paths = baselines(ink, { x1: 10, y1: 30, x2: 310, y2: 100 })
+    expect(paths).toHaveLength(1)
+    const [start, end] = ends(paths[0]!)
+    expect(end[1] - start[1]).toBeGreaterThan(15)
     // Under the letters, not through them.
-    expect(s!.y1).toBeGreaterThanOrEqual(56)
+    expect(start[1]).toBeGreaterThanOrEqual(56)
   })
 
   it("draws one line under each line of writing in a tall box", () => {
     const ink = page(400, 200, [...word(20, 30, 15), ...word(20, 80, 15)])
-    const segs = baselines(ink, { x1: 10, y1: 20, x2: 240, y2: 110 })
-    expect(segs).toHaveLength(2)
-    expect(segs[0]!.y1).toBeLessThan(60)
-    expect(segs[1]!.y1).toBeGreaterThan(95)
+    const paths = baselines(ink, { x1: 10, y1: 20, x2: 240, y2: 110 })
+    expect(paths).toHaveLength(2)
+    expect(ends(paths[0]!)[0][1]).toBeLessThan(60)
+    expect(ends(paths[1]!)[0][1]).toBeGreaterThan(95)
   })
 
   it("breaks across a wide gap between words", () => {
     const ink = page(400, 200, [...word(20, 40, 5), ...word(250, 40, 5)])
-    const segs = baselines(ink, { x1: 10, y1: 30, x2: 330, y2: 70 })
-    expect(segs).toHaveLength(2)
-    expect(segs[0]!.x2).toBeLessThan(120)
-    expect(segs[1]!.x1).toBeGreaterThan(200)
+    const paths = baselines(ink, { x1: 10, y1: 30, x2: 330, y2: 70 })
+    expect(paths).toHaveLength(2)
+    expect(ends(paths[0]!)[1][0]).toBeLessThan(120)
+    expect(ends(paths[1]!)[0][0]).toBeGreaterThan(200)
   })
 
   it("does not underline a drawn arrow under the writing", () => {
@@ -159,8 +172,48 @@ describe("underlines follow the writing", () => {
     const shaft = { x1: 20, y1: 66, x2: 140, y2: 68 }
     const head = { x1: 120, y1: 63, x2: 160, y2: 71 }
     const ink = page(400, 200, [...strokes, shaft, head])
-    const segs = baselines(ink, { x1: 10, y1: 20, x2: 190, y2: 80 })
-    expect(segs).toHaveLength(1)
-    expect(segs[0]!.y1).toBeLessThan(60)
+    const paths = baselines(ink, { x1: 10, y1: 20, x2: 190, y2: 80 })
+    expect(paths).toHaveLength(1)
+    expect(ends(paths[0]!)[0][1]).toBeLessThan(60)
+  })
+
+  it("bends up into the gap where the next line rises close, without crossing it", () => {
+    // Line two starts 16 px below line one, but its right half is written 11 px higher, 5 px under it.
+    const lower = [...word(20, 66, 8), ...word(132, 55, 8)]
+    const ink = page(400, 200, [...word(20, 30, 16), ...lower])
+    const paths = baselines(ink, { x1: 10, y1: 25, x2: 250, y2: 55 }, { x1: 10, y1: 25, x2: 250, y2: 55 }, 4)
+    expect(paths).toHaveLength(1)
+    expect(crossed(ink, paths[0]!)).toBe(0)
+    const [start, end] = ends(paths[0]!)
+    expect(start[1]).toBeCloseTo(54, 0)
+    expect(end[1]).toBeLessThan(start[1])
+  })
+
+  it("lifts the pen where the next line touches this one", () => {
+    // A tall stroke of line two reaches to 2 px under line one: no room for the pen.
+    const ink = page(400, 200, [...word(20, 30, 16), ...word(20, 62, 16), { x1: 120, y1: 52, x2: 124, y2: 66 }])
+    const box = { x1: 10, y1: 25, x2: 250, y2: 55 }
+    const paths = baselines(ink, box, box, 4)
+    expect(paths).toHaveLength(2)
+    for (const path of paths) expect(crossed(ink, path)).toBe(0)
+  })
+
+  it("reads steeply tilted, close-set lines along their tilt", () => {
+    // Read level, the two lines' rows overlap; along the tilt there is a clear gap between them.
+    const ink = page(400, 200, [...word(20, 30, 20, 1.2), ...word(20, 62, 20, 1.2)])
+    const paths = baselines(ink, { x1: 10, y1: 25, x2: 310, y2: 80 }, { x1: 10, y1: 25, x2: 310, y2: 65 }, 4)
+    expect(paths).toHaveLength(1)
+    expect(crossed(ink, paths[0]!)).toBe(0)
+    const [start, end] = ends(paths[0]!)
+    expect(end[1] - start[1]).toBeGreaterThan(15)
+  })
+
+  it("is not stopped by one stroke joining this line to the next", () => {
+    // A tail from line one runs down into a letter of line two, making them one stroke.
+    const ink = page(400, 200, [...word(20, 30, 15), ...word(20, 62, 15), { x1: 60, y1: 45, x2: 62, y2: 66 }])
+    const box = { x1: 10, y1: 25, x2: 240, y2: 55 }
+    const paths = baselines(ink, box, box, 4)
+    expect(paths).toHaveLength(1)
+    expect(crossed(ink, paths[0]!)).toBeLessThanOrEqual(2)
   })
 })

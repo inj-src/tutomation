@@ -97,71 +97,106 @@ export function paperNear(ink: InkMap, box: Rect): [number, number, number] {
   return n ? [Math.round(sum[0]! / n), Math.round(sum[1]! / n), Math.round(sum[2]! / n)] : ink.paper
 }
 
-/** A straight piece of an underline, from (x1, y1) to (x2, y2). */
-export interface Segment {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-}
+/** An underline's path, left to right, in pixels: two points when straight, more where it bends. */
+export type Path = [number, number][]
 
 /** The steepest an underline follows the writing: about 12°. A phone photo rarely tilts a line more. */
 const MAX_SLOPE = Math.tan((12 * Math.PI) / 180)
+/** Tilts tried, in whole degrees either way, when finding the lines of writing in a box. */
+const SKEW_DEGREES = 10
+const MAX_SKEW = Math.tan((SKEW_DEGREES * Math.PI) / 180)
 
 /**
- * The baseline under each line of writing in \`box\`, for an underline that
- * follows the writing: tilted where the line is tilted, one piece per line
- * when the box spans several, and broken where a wide gap separates words.
- * Lines are bands of the row profile; each band's baseline is a robust line
- * fit through the bottom of its ink, slice by slice (descenders and stray
- * strokes are outliers). Only lines centred inside \`target\` (the solver's own
- * box, before snapping widened it) count, and a line cut off by the box edge
- * is the next line's top, not one to underline. Ink-free boxes get one level
- * line under the box.
+ * Where to underline each line of writing in \`box\`: tilted where the line is
+ * tilted, one piece per line when the box spans several, and broken where a
+ * wide gap separates words. Lines are bands of the row profile; each band's
+ * baseline is a robust line fit through the bottom of its ink, slice by slice
+ * (descenders and stray strokes are outliers). Only lines centred inside
+ * \`target\` (the solver's own box, before snapping widened it) count, and a
+ * line cut off by the box edge is the next line's top, not one to underline.
+ *
+ * The path sits \`clearance\` below the baseline, but follows the gap between
+ * lines: where the next line's writing rises close, the path bends up into the
+ * middle of the gap, and where the gap closes altogether the pen lifts over it.
+ * Ink-free boxes get one level line under the box.
  */
-export function baselines(ink: InkMap, box: Rect, target: Rect = box): Segment[] {
+export function baselines(ink: InkMap, box: Rect, target: Rect = box, clearance = 0): Path[] {
   const b = clip(box, ink.width, ink.height)
-  const level: Segment[] = [{ x1: b.x1, y1: b.y2, x2: b.x2, y2: b.y2 }]
+  const level: Path[] = [
+    [
+      [b.x1, b.y2 + clearance],
+      [b.x2, b.y2 + clearance],
+    ],
+  ]
   if (b.x2 - b.x1 < 8 || b.y2 - b.y1 < 4 || inkIn(ink, b) < 8) return level
   const row = (y: number, x1 = b.x1, x2 = b.x2) => inkIn(ink, { x1, y1: y, x2, y2: y + 1 })
+  // Lines of writing run along the page's tilt, not always level: find it first (the tilt whose row
+  // profile has the sharpest peaks), then read rows along it. \`lift(x)\` is how far a line at x sits
+  // below where it crosses the box's middle.
+  const cx = (b.x1 + b.x2) / 2
+  const pixels: [number, number][] = []
+  for (let y = b.y1; y < b.y2; y++) for (let x = b.x1; x < b.x2; x++) if (ink.mask[y * ink.width + x]) pixels.push([x, y])
+  const reach = Math.ceil(MAX_SKEW * (b.x2 - b.x1) * 0.5) + 1
+  const profileAt = (tilt: number) => {
+    const counts = new Array<number>(b.y2 - b.y1 + reach * 2).fill(0)
+    for (const [x, y] of pixels) counts[Math.round(y - tilt * (x - cx)) - b.y1 + reach]!++
+    return counts
+  }
+  let skew = 0
+  let raw = profileAt(0)
+  let sharp = raw.reduce((a, v) => a + v * v, 0)
+  // A box not much wider than tall (a formula, a word or two) shows no line to read a tilt from.
+  const long = b.x2 - b.x1 >= (b.y2 - b.y1) * 4
+  for (let deg = 1; long && deg <= SKEW_DEGREES; deg++)
+    for (const sign of [1, -1]) {
+      const tilt = Math.tan((sign * deg * Math.PI) / 180)
+      const counts = profileAt(tilt)
+      const score = counts.reduce((a, v) => a + v * v, 0)
+      // Only a clearly sharper profile moves away from level, so noise doesn't tilt a level line.
+      if (score > sharp * 1.03) [skew, raw, sharp] = [tilt, counts, score]
+    }
+  const lift = (x: number) => skew * (x - cx)
+  const slant = Math.abs(lift(b.x1))
+  const y0 = b.y1 - reach // the page height (at the box's middle) of profile index 0
   // Rows of writing: runs where the (lightly smoothed) row profile rises above a quarter of its peak.
   // Lines that touch (a descender meeting the next line's top) still leave a valley that deep.
-  const raw = Array.from({ length: b.y2 - b.y1 }, (_, i) => row(b.y1 + i))
   const profile = raw.map((_, i) => (raw[i - 1] ?? 0) * 0.25 + raw[i]! * 0.5 + (raw[i + 1] ?? 0) * 0.25)
   const peak = Math.max(...profile)
   let bands: { y1: number; y2: number }[] = []
   profile.forEach((v, i) => {
     if (v <= peak / 4) return
     const last = bands.at(-1)
-    if (last && last.y2 >= b.y1 + i - 3) last.y2 = b.y1 + i + 1
-    else bands.push({ y1: b.y1 + i, y2: b.y1 + i + 1 })
+    if (last && last.y2 >= y0 + i - 3) last.y2 = y0 + i + 1
+    else bands.push({ y1: y0 + i, y2: y0 + i + 1 })
   })
   // A sliver of the line above or below (a few descenders caught by the box) is not a line of writing.
-  const weight = bands.map((band) => inkIn(ink, { x1: b.x1, y1: band.y1, x2: b.x2, y2: band.y2 }))
+  const weight = bands.map((band) => raw.slice(band.y1 - y0, band.y2 - y0).reduce((a, v) => a + v, 0))
   const heights = bands.map((band) => band.y2 - band.y1).sort((p, q) => p - q)
   const typical = heights[Math.floor(heights.length / 2)] ?? 0
   const tallest = heights.at(-1) ?? 0
   bands = bands.filter((band, i) => {
     const centre = (band.y1 + band.y2) / 2
-    const cut = (band.y1 <= b.y1 + 1 || band.y2 >= b.y2 - 1) && band.y2 - band.y1 < tallest * 0.6
+    // Along a tilt, the box's top and bottom edges slant by up to \`slant\` either way.
+    const cut = (band.y1 <= b.y1 + slant + 1 || band.y2 >= b.y2 - slant - 1) && band.y2 - band.y1 < tallest * 0.6
     // A drawn arrow, fraction bar or ruled line, not writing: thinner than a third of the tallest line,
     // or a short band whose ink piles into one or two rows (the shaft) with only an arrowhead around it.
-    const rows = raw.slice(band.y1 - b.y1, band.y2 - b.y1)
+    const rows = raw.slice(band.y1 - y0, band.y2 - y0)
     const core = rows.filter((v) => v >= Math.max(...rows) / 2).length
     const thin = band.y2 - band.y1 < tallest / 3 || (band.y2 - band.y1 < tallest / 2 && core <= Math.max(3, tallest * 0.15))
     return weight[i]! >= Math.max(...weight) * 0.25 && band.y2 - band.y1 >= typical * 0.4 && centre >= target.y1 && centre <= target.y2 && !cut && !thin
   })
   if (!bands.length) return level
-  const segments: Segment[] = []
+  const paths: Path[] = []
   for (const band of bands) {
     const bh = band.y2 - band.y1
-    const top = Math.max(b.y1, Math.round(band.y1 - bh * 0.25))
-    const bottom = Math.min(b.y2, Math.round(band.y2 + bh * 0.25))
     const step = Math.max(4, Math.round(bh * 0.5))
-    // Per slice: the height above which all but the lowest twentieth of its ink lies.
+    // Per slice, along the tilt: the height above which all but the lowest twentieth of its ink lies.
     const slices: { x1: number; x2: number; y: number | null }[] = []
     for (let x = b.x1; x < b.x2; x += step) {
       const x2 = Math.min(b.x2, x + step)
+      const shift = lift((x + x2) / 2)
+      const top = Math.max(b.y1, Math.round(band.y1 + shift - bh * 0.25))
+      const bottom = Math.min(b.y2, Math.round(band.y2 + shift + bh * 0.25))
       const total = inkIn(ink, { x1: x, y1: top, x2, y2: bottom })
       let y: number | null = null
       if (total >= 3) {
@@ -179,24 +214,105 @@ export function baselines(ink: InkMap, box: Rect, target: Rect = box): Segment[]
     const fit = fitLine(slices.filter((c) => c.y !== null).map((c) => [(c.x1 + c.x2) / 2, c.y!]))
     if (!fit) continue
     // Split where empty slices span more than two and a half line heights: separate words or phrases.
-    let run: typeof slices = []
-    const flush = () => {
-      if (run.length) segments.push({ x1: run[0]!.x1, y1: fit(run[0]!.x1), x2: run.at(-1)!.x2, y2: fit(run.at(-1)!.x2) })
-      run = []
-    }
+    let first = -1
+    let last = -1
     let empty = 0
-    for (const c of slices) {
+    const flush = () => {
+      if (first >= 0) paths.push(...gutter(ink, slices.slice(first, last + 1), fit, bh, Math.max(bh, tallest), clearance))
+      first = -1
+    }
+    slices.forEach((c, i) => {
       if (c.y === null) {
         empty += c.x2 - c.x1
-        continue
+        return
       }
       if (empty > bh * 2.5) flush()
       empty = 0
-      run.push(c)
-    }
+      if (first < 0) first = i
+      last = i
+    })
     flush()
   }
-  return segments.length ? segments : level
+  return paths.length ? paths : level
+}
+
+/**
+ * The path under one run of writing (band height \`bh\`, letters up to \`lh\`
+ * tall), slice by slice: \`clearance\` below its
+ * baseline \`fit\`, unless the next line's writing rises closer than that, when
+ * it bends up into the middle of the gap. Where the gap is too narrow for the
+ * pen, the path breaks. The heights are smoothed (each slice takes the highest
+ * of its neighbours, then their mean), which bends the path gently and never
+ * lower than any slice allows.
+ */
+function gutter(ink: InkMap, slices: readonly { x1: number; x2: number }[], fit: (x: number) => number, bh: number, lh: number, clearance: number): Path[] {
+  const pen = clearance / 1.5
+  const bases = slices.map(({ x1, x2 }) => fit((x1 + x2) / 2))
+  const region = clip(
+    { x1: slices[0]!.x1, y1: Math.floor(Math.min(...bases) - lh), x2: slices.at(-1)!.x2, y2: Math.ceil(Math.max(...bases) + lh * 1.5) },
+    ink.width,
+    ink.height,
+  )
+  const { strokes, id } = strokesIn(ink, region)
+  const ys = slices.map(({ x1, x2 }, i) => {
+    const base = bases[i]!
+    const want = base + clearance
+    // The next line's top: the first ink under the baseline that isn't this line's own. A stroke that
+    // reaches up into this line is its own (a descender) down to most of a line height below it;
+    // further down, it has run on into the next line. A small mark just under the line (a detached
+    // ু, a dot) is its own too.
+    let cap = Infinity
+    for (let x = x1; x < x2; x++)
+      for (let y = Math.max(region.y1, Math.floor(base)); y < Math.min(region.y2, cap); y++) {
+        const stroke = strokes[id(x, y)]
+        if (!stroke) continue
+        const attached = stroke.y1 < base - lh * 0.3
+        const mark = !attached && stroke.y2 - stroke.y1 < lh * 0.5 && stroke.y1 < base + lh * 0.5
+        if ((attached && y <= base + lh * 0.8) || mark) continue
+        cap = Math.min(cap, y)
+        break
+      }
+    if (want <= cap - clearance) return want
+    return cap - base >= pen * 1.2 ? (base + cap) / 2 : null
+  })
+  const paths: Path[] = []
+  let run: number[] = []
+  const flush = () => {
+    if (run.length) {
+      const near = (i: number) => run.slice(Math.max(0, i - 2), i + 3)
+      const high = run.map((_, i) => Math.min(...near(i).map((j) => ys[j]!)))
+      const smooth = high.map((_, i) => {
+        const window = high.slice(Math.max(0, i - 2), i + 3)
+        return window.reduce((a, v) => a + v, 0) / window.length
+      })
+      const s0 = slices[run[0]!]!
+      const s1 = slices[run.at(-1)!]!
+      if (s1.x2 - s0.x1 >= bh) {
+        const points: Path = [[s0.x1, smooth[0]!], ...run.map((j, i): [number, number] => [(slices[j]!.x1 + slices[j]!.x2) / 2, smooth[i]!]), [s1.x2, smooth.at(-1)!]]
+        paths.push(straighten(points))
+      }
+    }
+    run = []
+  }
+  ys.forEach((y, i) => {
+    if (y === null) flush()
+    else run.push(i)
+  })
+  flush()
+  return paths
+}
+
+/** Drops points that lie on the line between their neighbours, so a straight run is just its two ends. */
+function straighten(points: Path): Path {
+  const out: Path = [points[0]!]
+  for (let i = 1; i < points.length - 1; i++) {
+    const [ax, ay] = out.at(-1)!
+    const [bx, by] = points[i + 1]!
+    const [px, py] = points[i]!
+    if (Math.abs(ay + ((by - ay) * (px - ax)) / (bx - ax || 1) - py) > 0.5) out.push(points[i]!)
+  }
+  out.push(points.at(-1)!)
+  return out
 }
 
 /** Least-squares line through points, refitted without outliers, its slope capped at \`MAX_SLOPE\`. */
@@ -264,58 +380,69 @@ export interface Snap {
  */
 export function snapToInk(ink: InkMap, target: Rect, margin: number, options: InkOptions = DEFAULT_INK): Snap {
   const region = clip({ x1: target.x1 - margin, y1: target.y1 - margin, x2: target.x2 + margin, y2: target.y2 + margin }, ink.width, ink.height)
+  if (region.x2 <= region.x1 || region.y2 <= region.y1) return { box: target, snapped: false }
+  let union: Rect | null = null
+  for (const stroke of strokesIn(ink, region).strokes) {
+    if (stroke.count < options.minStroke) continue
+    // A stroke that runs out of the search area is longer than any word near the
+    // box: the answer box's border, printed margin text, a ruled line. Skip it.
+    if (stroke.x1 === region.x1 || stroke.y1 === region.y1 || stroke.x2 === region.x2 || stroke.y2 === region.y2) continue
+    const cx = (stroke.x1 + stroke.x2) / 2
+    const cy = (stroke.y1 + stroke.y2) / 2
+    if (cx < target.x1 || cx > target.x2 || cy < target.y1 || cy > target.y2) continue
+    union = union
+      ? { x1: Math.min(union.x1, stroke.x1), y1: Math.min(union.y1, stroke.y1), x2: Math.max(union.x2, stroke.x2), y2: Math.max(union.y2, stroke.y2) }
+      : { x1: stroke.x1, y1: stroke.y1, x2: stroke.x2, y2: stroke.y2 }
+  }
+  if (!union || !acceptSnap(target, union, margin)) return { box: target, snapped: false }
+  return { box: union, snapped: true }
+}
+
+/**
+ * The strokes in \`region\`: each run of ink pixels 8-connected to one another
+ * (within the region), with its bounds in page pixels and its size. \`id\` maps
+ * a page pixel to its stroke's index, or -1 for paper or outside the region.
+ */
+function strokesIn(ink: InkMap, region: Rect) {
   const rw = region.x2 - region.x1
   const rh = region.y2 - region.y1
-  if (rw <= 0 || rh <= 0) return { box: target, snapped: false }
-
-  const seen = new Uint8Array(rw * rh)
+  const ids = new Int32Array(rw * rh).fill(-1)
+  const strokes: (Rect & { count: number })[] = []
   const stack: number[] = []
-  let union: Rect | null = null
-  for (let sy = 0; sy < rh; sy++) {
+  const isInk = (sx: number, sy: number) => ink.mask[(region.y1 + sy) * ink.width + region.x1 + sx] === 1
+  for (let sy = 0; sy < rh; sy++)
     for (let sx = 0; sx < rw; sx++) {
       const start = sy * rw + sx
-      if (seen[start] || !ink.mask[(region.y1 + sy) * ink.width + region.x1 + sx]) continue
-      // One stroke: every ink pixel 8-connected to this one, within the region.
-      let count = 0
-      const stroke = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity }
-      seen[start] = 1
+      if (ids[start]! >= 0 || !isInk(sx, sy)) continue
+      const id = strokes.length
+      const stroke = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, count: 0 }
+      strokes.push(stroke)
+      ids[start] = id
       stack.push(start)
       while (stack.length) {
         const p = stack.pop()!
         const px = p % rw
         const py = (p - px) / rw
-        count++
-        stroke.x1 = Math.min(stroke.x1, px)
-        stroke.y1 = Math.min(stroke.y1, py)
-        stroke.x2 = Math.max(stroke.x2, px + 1)
-        stroke.y2 = Math.max(stroke.y2, py + 1)
-        for (let dy = -1; dy <= 1; dy++) {
+        stroke.count++
+        stroke.x1 = Math.min(stroke.x1, region.x1 + px)
+        stroke.y1 = Math.min(stroke.y1, region.y1 + py)
+        stroke.x2 = Math.max(stroke.x2, region.x1 + px + 1)
+        stroke.y2 = Math.max(stroke.y2, region.y1 + py + 1)
+        for (let dy = -1; dy <= 1; dy++)
           for (let dx = -1; dx <= 1; dx++) {
             const nx = px + dx
             const ny = py + dy
             if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) continue
             const n = ny * rw + nx
-            if (seen[n] || !ink.mask[(region.y1 + ny) * ink.width + region.x1 + nx]) continue
-            seen[n] = 1
+            if (ids[n]! >= 0 || !isInk(nx, ny)) continue
+            ids[n] = id
             stack.push(n)
           }
-        }
       }
-      if (count < options.minStroke) continue
-      // A stroke that runs out of the search area is longer than any word near the
-      // box: the answer box's border, printed margin text, a ruled line. Skip it.
-      if (stroke.x1 === 0 || stroke.y1 === 0 || stroke.x2 === rw || stroke.y2 === rh) continue
-      const cx = region.x1 + (stroke.x1 + stroke.x2) / 2
-      const cy = region.y1 + (stroke.y1 + stroke.y2) / 2
-      if (cx < target.x1 || cx > target.x2 || cy < target.y1 || cy > target.y2) continue
-      const abs = { x1: region.x1 + stroke.x1, y1: region.y1 + stroke.y1, x2: region.x1 + stroke.x2, y2: region.y1 + stroke.y2 }
-      union = union
-        ? { x1: Math.min(union.x1, abs.x1), y1: Math.min(union.y1, abs.y1), x2: Math.max(union.x2, abs.x2), y2: Math.max(union.y2, abs.y2) }
-        : abs
     }
-  }
-  if (!union || !acceptSnap(target, union, margin)) return { box: target, snapped: false }
-  return { box: union, snapped: true }
+  const id = (x: number, y: number) =>
+    x < region.x1 || y < region.y1 || x >= region.x2 || y >= region.y2 ? -1 : ids[(y - region.y1) * rw + x - region.x1]!
+  return { strokes, id }
 }
 
 /**

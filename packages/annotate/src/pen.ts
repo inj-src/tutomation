@@ -204,18 +204,46 @@ export function crossStrokes(size: number, left: number, cy: number, rand: Rando
 }
 
 /**
- * An underline from (x1, y1) to (x2, y2), following the writing's own tilt: one
- * gently curving stroke, pressed hardest early and lifting at the end.
+ * An underline along \`path\` (from \`baselines\`: tilted with the writing, bent
+ * where it follows the gap between lines): one stroke, pressed hardest early
+ * and lifting at the end, overshooting its ends a little. The hand's sag and
+ * drift grow with the length but never past \`maxBend\` px, so a long line
+ * cannot wander into the line below.
  */
-export function underlineStroke(x1: number, y1: number, x2: number, y2: number, rand: Random): Stroke[] {
+export function underlineStroke(path: readonly (readonly [number, number])[], rand: Random, maxBend = Infinity): Stroke[] {
+  const [x1, y1] = path[0]!
+  const [x2, y2] = path.at(-1)!
   const len = Math.hypot(x2 - x1, y2 - y1)
+  if (!len) return []
   const ux = (x2 - x1) / len
   const uy = (y2 - y1) / len
-  const along = (x: number, y: number, t: number, off: number): Vec => [x + ux * t - uy * off, y + uy * t + ux * off]
-  const a = along(x1, y1, -len * 0.02 * rand(), jitter(rand) * len * 0.008)
-  const b = along(x2, y2, len * 0.03 * rand(), jitter(rand) * len * 0.015)
+  const cap = (v: number) => Math.max(-maxBend, Math.min(maxBend, v))
+  // Sideways drift (positive is below the line): ends wander a little, the middle sags up, all within maxBend.
+  const startOff = cap(jitter(rand) * len * 0.008)
+  const endOff = cap(jitter(rand) * len * 0.015)
+  const bow = cap(len * (-0.01 + jitter(rand) * 0.0075))
+  const before = len * 0.02 * rand()
+  const after = len * 0.03 * rand()
+  // Key points every ~1/12 of the length along the path, plus the overshoot at each end.
+  const n = Math.max(2, Math.min(12, Math.round(len / 12)))
+  const lengths = [0]
+  for (let i = 1; i < path.length; i++) lengths.push(lengths[i - 1]! + Math.hypot(path[i]![0] - path[i - 1]![0], path[i]![1] - path[i - 1]![1]))
+  const total = lengths.at(-1)!
+  const at = (d: number): Vec => {
+    if (d <= 0) return [x1 + ux * d, y1 + uy * d]
+    if (d >= total) return [x2 + ux * (d - total), y2 + uy * (d - total)]
+    const i = lengths.findIndex((l) => l >= d)
+    const t = (d - lengths[i - 1]!) / (lengths[i]! - lengths[i - 1]!)
+    return [lerp(path[i - 1]![0], path[i]![0], t), lerp(path[i - 1]![1], path[i]![1], t)]
+  }
   const press = (t: number) => (t < 0.15 ? lerp(0.5, 0.85, t / 0.15) : lerp(0.85, 0.3, (t - 0.15) / 0.85))
-  return [curve(a, bowed(a, b, -0.02 + jitter(rand) * 0.015), b, press, 28)]
+  const keys = Array.from({ length: n + 1 }, (_, i): PenPoint => {
+    const t = i / n
+    const [x, y] = at(-before + (total + before + after) * t)
+    const off = cap(lerp(startOff, endOff, t) + bow * 4 * t * (1 - t))
+    return [x - uy * off, y + ux * off, press(t)]
+  })
+  return [spline(keys, Math.max(2, Math.ceil(28 / n)))]
 }
 
 /** The ways a word is ringed, as a teacher might: see \`ovalStroke\`. */

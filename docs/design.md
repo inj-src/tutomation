@@ -139,13 +139,22 @@ The solver usually annotates every page and finishes in one reply.
      cover much of another red mark (a slight touch is fine); comments are not
      snapped but placed in the nearest blank area so they never cover
      handwriting.
-- **Underlines follow the writing.** Inside the snapped box, each line of
-  writing the model's box covers gets its own underline, fitted to the bottom
-  of its ink, so a line written uphill or downhill gets a tilted underline
-  (capped at 12°). A wide gap between words breaks it in two, and a long one
-  sometimes gets a pen lift in the middle. Slivers of the line above or below,
-  and drawn arrows, fraction bars and ruled lines (a heavy row or two with
-  little around it) are not lines of writing and get no underline.
+- **Underlines follow the writing.** Inside the snapped box, lines of writing
+  are read along the page's tilt (the tilt, within 10°, whose row profile has
+  the sharpest peaks; level for boxes less than 4× wider than tall). Each line
+  the model's box covers gets its own underline, fitted to the bottom of its
+  ink, so a line written uphill or downhill gets a tilted underline. The
+  underline then keeps to the gap under the line: where the next line's
+  writing rises close, it bends up into the middle of the gap, and where the
+  lines touch the pen lifts over the contact. A stroke counts as this line's
+  own (a descender, a detached ু) down to most of a line height below it, so
+  descenders are crossed but the next line is not. A wide gap between words
+  breaks the underline too, and a long one sometimes gets a pen lift in the
+  middle. The hand's sag and drift are capped at one pen width, so a long
+  underline cannot wander into the line below; a final check redraws it
+  without them if they would cross writing the path avoids. Slivers of the
+  line above or below, and drawn arrows, fraction bars and ruled lines (a
+  heavy row or two with little around it) get no underline.
 - **Crowded pages.** With no blank paper near it, a comment first tries a
   narrower wrap (down to a side margin) and a font 15% smaller. Text that still
   crosses writing (more than 0.5% of its box) is outlined in the colour of the

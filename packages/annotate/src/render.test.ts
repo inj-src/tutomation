@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { inkMap, overlapArea } from "./ink"
-import { bounds, OVALS, ovalStroke, SCORE_LINES, seeded } from "./pen"
+import { bounds, OVALS, ovalStroke, SCORE_LINES, seeded, underlineStroke } from "./pen"
 import { formatMark, placeMarks } from "./render"
 import type { Ctx2D } from "./types"
 
@@ -167,6 +167,23 @@ describe("ovals", () => {
         // Tilt is a few degrees, so the normalised radius stays close to at least 1.
         for (const [x, y] of points!) expect(Math.hypot((x - 200) / 60, (y - 100) / 20)).toBeGreaterThan(0.93)
       }
+    }
+  })
+})
+
+describe("long underline", () => {
+  it("never bends further than it is allowed to", () => {
+    for (let seed = 1; seed < 40; seed++) {
+      const [stroke] = underlineStroke(
+        [
+          [0, 100],
+          [600, 100],
+        ],
+        seeded(seed),
+        3,
+      )
+      // The smooth curve through the key points can round a turn a touch wider than the points.
+      for (const [, y] of stroke!) expect(Math.abs(y - 100)).toBeLessThanOrEqual(3.3)
     }
   })
 })

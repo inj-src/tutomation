@@ -1,5 +1,5 @@
-import { baselines, blankSpot, inkIn, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap } from "./ink"
-import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type OvalStyle, type ScoreLine, type Stroke } from "./pen"
+import { baselines, blankSpot, inkIn, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap, type Path } from "./ink"
+import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type OvalStyle, type PenPoint, type ScoreLine, type Stroke } from "./pen"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
 const RED = "rgb(214, 28, 28)"
@@ -129,6 +129,34 @@ function clampStrokes(strokes: Stroke[], width: number, height: number, pad: num
 /** An underline longer than this share of the page is sometimes drawn in two strokes, the pen lifted midway. */
 const LIFT_LENGTH = 0.33
 
+/** The part of a left-to-right path between \`xa\` and \`xb\`, its ends interpolated. */
+function cutPath(path: Path, xa: number, xb: number): Path {
+  const yAt = (x: number) => {
+    const i = Math.max(1, path.findIndex(([px]) => px >= x))
+    const [ax, ay] = path[i - 1]!
+    const [bx, by] = path[Math.min(i, path.length - 1)]!
+    return bx === ax ? ay : ay + ((by - ay) * (x - ax)) / (bx - ax)
+  }
+  return [[xa, yAt(xa)], ...path.filter(([x]) => x > xa && x < xb), [xb, yAt(xb)]]
+}
+
+/** How many pixels of writing the centre lines of \`strokes\` pass over, sampled every pixel. */
+function inkUnder(ink: InkMap, strokes: readonly Stroke[]): number {
+  let n = 0
+  for (const stroke of strokes)
+    for (let i = 1; i < stroke.length; i++) {
+      const [ax, ay] = stroke[i - 1]!
+      const [bx, by] = stroke[i]!
+      const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)))
+      for (let k = 0; k < steps; k++) {
+        const x = Math.round(ax + ((bx - ax) * k) / steps)
+        const y = Math.round(ay + ((by - ay) * k) / steps)
+        if (x >= 0 && y >= 0 && x < ink.width && y < ink.height) n += ink.mask[y * ink.width + x]!
+      }
+    }
+  return n
+}
+
 /** The pen strokes for a non-text mark, in pixels. Seeded from its box, so the same marks draw the same way. */
 function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalStyle, target: Rect = box): Stroke[] {
   const { width, height } = ink
@@ -141,20 +169,25 @@ function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalSt
   let raw: Stroke[]
   switch (mark.kind) {
     case "underline": {
-      // Under each line of writing in the box, along its tilt; broken at wide gaps and between lines.
-      const below = (y: number) => Math.min(y + pen * 1.5, height - pad)
-      raw = baselines(ink, box, target).flatMap((s) => {
-        const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1)
-        if (len < width * LIFT_LENGTH || rand() < 0.6) return underlineStroke(s.x1, below(s.y1), s.x2, below(s.y2), rand)
-        // The pen lifts once along a long line: two strokes meeting near the middle, barely overlapping.
-        const t = 0.45 + rand() * 0.15
-        const mx = s.x1 + (s.x2 - s.x1) * t
-        const my = s.y1 + (s.y2 - s.y1) * t
-        const gap = len * (rand() * 0.03 - 0.01)
-        return [
-          ...underlineStroke(s.x1, below(s.y1), mx - gap / 2, below(my), rand),
-          ...underlineStroke(mx + gap / 2, below(my), s.x2, below(s.y2), rand),
-        ]
+      // Under each line of writing in the box, along its tilt and the gap below it; broken at wide gaps,
+      // where the next line touches, and between lines.
+      const inside = (path: Path): Path => path.map(([x, y]) => [x, Math.min(y, height - pad)])
+      raw = baselines(ink, box, target, pen * 1.5).flatMap((whole) => {
+        const path = inside(whole)
+        const [x1] = path[0]!
+        const [x2] = path.at(-1)!
+        let pieces = [path]
+        if (x2 - x1 >= width * LIFT_LENGTH && rand() >= 0.6) {
+          // The pen lifts once along a long line: two strokes meeting near the middle, barely overlapping.
+          const mx = x1 + (x2 - x1) * (0.45 + rand() * 0.15)
+          const gap = (x2 - x1) * (rand() * 0.03 - 0.01)
+          pieces = [cutPath(path, x1, mx - gap / 2), cutPath(path, mx + gap / 2, x2)]
+        }
+        return pieces.flatMap((piece) => {
+          const drawn = underlineStroke(piece, rand, pen)
+          // Last check: the hand's wobble must not carry the pen into writing the path itself keeps clear of.
+          return inkUnder(ink, drawn) > inkUnder(ink, [piece.map(([x, y]): PenPoint => [x, y, 1])]) + 2 ? underlineStroke(piece, rand, 0) : drawn
+        })
       })
       break
     }

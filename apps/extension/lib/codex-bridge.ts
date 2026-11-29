@@ -5,6 +5,7 @@ type JSONValue = null | string | number | boolean | JSONValue[] | { [key: string
 
 import { activity } from "./activity"
 import { driverBusy } from "./driver-inbox"
+import { logDriver } from "./driver-link"
 import { freshCredentials } from "./chatgpt-auth"
 
 /**
@@ -59,6 +60,10 @@ type Body = {
 async function languageModel(request: Request) {
   const modelId = DRIVER_MODEL.id
   const body = (await request.json()) as Body
+  // A turn starts with the teacher's (or a [tutomation]) message; later requests in it end with tool results.
+  const last = body.prompt.at(-1)
+  if (last?.role === "user") logDriver("user", textOf(last.content))
+  let reply = ""
   const started = Date.now()
   const idle = driverBusy()
   let answering = false
@@ -114,6 +119,7 @@ async function languageModel(request: Request) {
         for (;;) {
           const { done: finished, value: part } = await reader.read()
           if (finished) break
+          if (part.type === "text-delta") reply += (part as { delta?: string; textDelta?: string }).delta ?? (part as { textDelta?: string }).textDelta ?? ""
           if (part.type === "text-delta" || part.type.startsWith("tool-")) {
             answering = true
             activity.set(null)
@@ -125,6 +131,7 @@ async function languageModel(request: Request) {
         const message = error instanceof Error ? error.message : String(error)
         if (!request.signal.aborted) send(controller, { type: "error", error: message })
       } finally {
+        logDriver("reply", reply)
         done()
         controller.close()
       }
@@ -136,6 +143,10 @@ async function languageModel(request: Request) {
   })
   return new Response(stream, { headers: { "content-type": "text/event-stream" } })
 }
+
+/** The plain text of a prompt message, for the dev log. */
+const textOf = (content: unknown) =>
+  typeof content === "string" ? content : Array.isArray(content) ? content.map((p: Part & { text?: string }) => (p.type === "text" ? (p.text ?? "") : "")).join("") : ""
 
 /** The `fetch` given to fx: gateway model calls go to ChatGPT; nothing else is allowed. */
 export async function codexFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

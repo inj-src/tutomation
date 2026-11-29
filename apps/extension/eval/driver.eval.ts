@@ -65,6 +65,7 @@ vi.mock("../lib/log", () => {
   const log: unknown[] = []
   return { appendLog: async (entry: unknown) => void log.push(entry), readLog: async (n: number) => log.slice(-n) }
 })
+vi.mock("../lib/driver-link", () => ({ logDriver: () => {}, pollNudges: () => () => {} }))
 vi.mock("../lib/driver-inbox", () => ({
   tellDriver: (text: string) => world.inbox.push(`[tutomation] ${text.replace(/\s*\n+\s*/g, " ").trim()}`),
   driverBusy: () => () => {},

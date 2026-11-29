@@ -3,6 +3,7 @@ import type { FxWorkspace } from "libfx/browser"
 
 import { gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, statusCommand, submitCommand, useWorkspaceFs } from "./commands"
 import { driverBusy } from "./driver-inbox"
+import { logDriver } from "./driver-link"
 import { setCommandDeadline } from "./jobs"
 
 const ROOT = "/tutomation"
@@ -88,7 +89,8 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 - If a script was skipped and the portal hands it back, move to another question.
 - You only see image paths, never images. Do not try to read the images.
 - Never try to send marks to the portal any other way than \`submit\`, and never
-  submit a script twice. If \`submit\` says the portal did not confirm, stop.
+  submit a script twice. If \`submit\` says the portal did not confirm, stop;
+  in yolo mode it says NOT CONFIRMED instead: follow its Next and keep going.
 - Yolo mode is the teacher's switch in the side panel. You cannot turn it on or
   off; never ask to.
 - \`submit\` sends nothing by itself: it opens the teacher's review in the
@@ -150,8 +152,10 @@ export function createWorkspace(): FxWorkspace {
     async exec({ command, signal, timeoutMs }) {
       setCommandDeadline(timeoutMs)
       const idle = driverBusy()
+      logDriver("command", command)
       try {
         const result = await bash.exec(command, { signal, rawScript: true })
+        logDriver("result", `exit ${result.exitCode}\n${result.stdout}${result.stderr}`)
         return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
       } finally {
         idle()

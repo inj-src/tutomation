@@ -34,6 +34,8 @@ const state = {
   submitted: 0,
   /** Scripts already sent to the portal this session (confirmed or not): never sent twice. */
   sent: new Set<string>(),
+  /** Scripts whose submit the portal did not confirm in yolo mode, left for the teacher to check. */
+  unconfirmed: [] as string[],
   /** Question + sample answer PNG cached by stable `evaluation.key`, so scripts 2..N skip scroll-capture. */
   references: new Map<string, Uint8Array>(),
 }
@@ -830,10 +832,12 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
     // Once the page accepted the marks the form is on its way: from then on it counts as sent.
     url = await whileNavigating(tab.id, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages }).then(() => void state.sent.add(evaluation.id)))
   } catch (error) {
-    return stop(`submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+    const why = `submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`
+    return auto ? { submitted: false, result: await carryOn(open, why) } : stop(why)
   }
   const said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
   if (!/success/i.test(said)) {
+    if (auto) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
     // The portal may have put a different script in the tab (seen: "No running script found. Displaying new script.").
     const view = await observePortal(tab.id)
     const shown = view.kind === "open" ? view.shown : null
@@ -874,6 +878,38 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
       "Next: `grade` grades it. If the teacher's request is done, stop and leave it open for them (do not `release` it).",
     ]),
   }
+}
+
+/**
+ * Yolo mode does not stop a batch over one submit the portal did not confirm: the script is never sent
+ * again (it may have been saved), it is listed for the teacher, and the batch goes on from whatever the
+ * portal holds now. A script still open and running after the submit was not saved: it is let go, so
+ * it goes back to the queue for later, and remembered as skipped. Anything else still stops.
+ */
+async function carryOn(open: OpenScript, why: string): Promise<Result> {
+  const { evaluation, tabId } = open
+  const stopping = (more: string) => ok([`STOP: ${why}. ${more} Do not submit it again. Tell the teacher in one or two sentences and wait.`])
+  state.unconfirmed.push(evaluation.id)
+  const question = await nameOf(evaluation.key, tabId)
+  const view = await observePortal(tabId).catch(() => null)
+  if (!view || view.kind === "login") return stopping(view ? "The portal shows the login page." : "The tab does not answer.")
+  const note = `NOT CONFIRMED: ${why}. It is never submitted again; it is listed for the teacher (${state.unconfirmed.length} so far: ${state.unconfirmed.join(", ")}). Yolo mode: carry on with the batch and name these scripts in your final report.`
+  if (view.kind === "open" && view.shown.id !== evaluation.id) {
+    state.open = { evaluation: view.shown, tabId }
+    return ok([note, `The portal now shows script ${view.shown.id}, which holds the account. Next: \`grade\` grades it.`])
+  }
+  if (view.kind === "open") {
+    const released = await letGo(tabId, evaluation.id)
+    if (!released.released) return stopping(released.message)
+    state.skipped.set(evaluation.id, "its submit was not confirmed")
+    state.open = null
+    return ok([note, `It was still open and running, so it was let go back to the queue. Next: ${question.includes("`grade") ? "the same question again, " : ""}${question}.`])
+  }
+  if (view.kind === "idle") {
+    state.open = null
+    return ok([note, `No script is open or running now. Next: the same question again, ${question}.`])
+  }
+  return stopping(view.kind === "stale" ? `The tab shows script ${view.shown.id}, which is not running.` : `A script of ${await nameOf(view.running.key, tabId)} is running that the tab does not show.`)
 }
 
 export const logCommand = guarded("log", async (args) => {

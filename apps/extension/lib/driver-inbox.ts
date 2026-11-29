@@ -7,6 +7,8 @@
  * A message is only sent when the driver is idle (no model request and no
  * command running for a moment), so it never cuts into a turn.
  */
+import { logDriver } from "./driver-link"
+
 type Writer = (data: string) => void
 
 const queue: string[] = []
@@ -45,6 +47,12 @@ export function tellDriver(text: string) {
   schedule()
 }
 
+/** Queues a line as if the teacher typed it (dev nudges from the driver link). */
+export function nudgeDriver(text: string) {
+  queue.push(text.replace(/\s*\n+\s*/g, " ").trim())
+  schedule()
+}
+
 /** Drops messages not yet delivered (their script was let go). */
 export function forgetDriverMessages() {
   queue.length = 0
@@ -59,7 +67,9 @@ function schedule() {
   timer = setTimeout(() => {
     timer = null
     if (busy > 0 || !writer || Date.now() - idleSince < IDLE_MS) return schedule()
-    writer(`${queue.shift()}\r`)
+    const message = queue.shift()!
+    logDriver("typed", message)
+    writer(`${message}\r`)
     // The message starts a turn; anything else queued waits for the next idle moment.
     idleSince = Date.now()
     schedule()

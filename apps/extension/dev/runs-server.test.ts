@@ -47,4 +47,25 @@ describe("runs server", () => {
     expect((await send(app, run, (form) => form.append("output", new File([new Uint8Array([1])], "../evil.jpg")))).status).toBe(400)
     expect(await readdir(dir)).toEqual([])
   })
+
+  it("logs the driver and hands nudges to the side panel once", async () => {
+    const app = createRunsApp(dir)
+    const host = { host: "127.0.0.1:8732" }
+    expect((await app.request("/driver/log", { method: "POST", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify({ kind: "reply", text: "Submitted." }) })).status).toBe(200)
+    expect(JSON.parse(await readFile(join(dir, "driver-log.jsonl"), "utf8"))).toMatchObject({ kind: "reply", text: "Submitted." })
+    expect((await app.request("/driver/nudge", { method: "POST", headers: { ...host, "x-tutomation-nudge": "1" }, body: "continue" })).status).toBe(200)
+    expect(await (await app.request("/driver/nudge", { headers: { ...host, origin: "chrome-extension://abc" } })).json()).toEqual(["continue"])
+    expect(await (await app.request("/driver/nudge", { headers: host })).json()).toEqual([])
+  })
+
+  it("refuses web pages and malformed nudges", async () => {
+    const app = createRunsApp(dir)
+    const host = { host: "127.0.0.1:8732" }
+    const nudge = (headers: Record<string, string>, body = "continue") => app.request("/driver/nudge", { method: "POST", headers: { ...host, "x-tutomation-nudge": "1", ...headers }, body })
+    expect((await nudge({ origin: "https://example.com" })).status).toBe(403)
+    expect((await nudge({ host: "evil.example:8732" })).status).toBe(403)
+    expect((await app.request("/driver/nudge", { method: "POST", headers: host, body: "continue" })).status).toBe(403)
+    expect((await nudge({}, "two\nlines")).status).toBe(400)
+    expect(await (await app.request("/driver/nudge", { headers: host })).json()).toEqual([])
+  })
 })

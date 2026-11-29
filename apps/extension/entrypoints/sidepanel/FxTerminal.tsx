@@ -6,7 +6,8 @@ import { createFxTerminal, supportsJspi, xtermAdapter, type FxTerminal as FxRunt
 import { useEffect, useRef, useState } from "react"
 
 import { codexFetch, DRIVER_MODEL as PINNED } from "@/lib/codex-bridge"
-import { attachDriver } from "@/lib/driver-inbox"
+import { attachDriver, nudgeDriver } from "@/lib/driver-inbox"
+import { pollNudges } from "@/lib/driver-link"
 import { terminalStorage } from "@/lib/terminal-storage"
 import { createWorkspace } from "@/lib/workspace"
 
@@ -33,6 +34,7 @@ export function FxTerminal() {
     }
     let disposed = false
     let runtime: FxRuntime | null = null
+    let stopNudges = () => {}
     const terminal = new Terminal({
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
       fontSize: 13,
@@ -77,6 +79,8 @@ export function FxTerminal() {
       // Results of long jobs reach the driver as messages typed into the terminal.
       const live = runtime
       attachDriver((data) => live.write(data))
+      // Dev build: a local watcher can nudge a stalled batch (see lib/driver-link.ts).
+      stopNudges = pollNudges(nudgeDriver)
       setStatus({ kind: "ready" })
       terminal.focus()
       const code = await runtime.exited
@@ -91,6 +95,7 @@ export function FxTerminal() {
     return () => {
       disposed = true
       attachDriver(null)
+      stopNudges()
       observer.disconnect()
       runtime?.abort()
       terminal.dispose()

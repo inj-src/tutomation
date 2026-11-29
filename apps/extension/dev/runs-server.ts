@@ -7,11 +7,18 @@
  *     metadata.json, reference.png, student-script-original-N.jpg,
  *     extension/solution.json, extension/annotated-N.jpg
  *
+ * It is also the driver link: the dev side panel logs what the driver runs and
+ * says to `runs/driver-log.jsonl`, and picks up nudges (a line typed into the
+ * terminal, as the teacher would) that a local watcher posts while a batch runs.
+ *
  * `runs/` is gitignored: it holds real student scripts. The server listens on
- * 127.0.0.1 only, and every name it writes is checked first.
+ * 127.0.0.1 only, and every name it writes is checked first. Web pages cannot
+ * use the driver link: requests with a web origin or a foreign host are
+ * refused, and a nudge needs a custom header, which a page cannot send here
+ * without a CORS preflight this server never answers.
  */
 import { existsSync } from "node:fs"
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { serve, type ServerType } from "@hono/node-server"
 import { Hono } from "hono"
@@ -81,6 +88,29 @@ export function createRunsApp(dir: string) {
     await writeFile(join(folder, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
     return c.json({ folder })
   })
+
+  const nudges: string[] = []
+  app.use("/driver/*", async (c, next) => {
+    const origin = c.req.header("origin")
+    const host = c.req.header("host") ?? ""
+    if ((origin && !origin.startsWith("chrome-extension://")) || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return c.json({ error: "Not for web pages." }, 403)
+    await next()
+  })
+  app.post("/driver/log", async (c) => {
+    const entry = (await c.req.json().catch(() => null)) as { at?: unknown; kind?: unknown; text?: unknown } | null
+    if (!entry || typeof entry.kind !== "string" || typeof entry.text !== "string") return c.json({ error: "Want { at, kind, text }." }, 400)
+    await mkdir(dir, { recursive: true })
+    await appendFile(join(dir, "driver-log.jsonl"), `${JSON.stringify({ at: String(entry.at ?? new Date().toISOString()), kind: entry.kind.slice(0, 20), text: entry.text.slice(0, 8000) })}\n`)
+    return c.json({ ok: true })
+  })
+  app.post("/driver/nudge", async (c) => {
+    if (c.req.header("x-tutomation-nudge") !== "1") return c.json({ error: "Missing the x-tutomation-nudge header." }, 403)
+    const text = (await c.req.text()).trim()
+    if (!text || text.length > 500 || /[\r\n]/.test(text)) return c.json({ error: "A nudge is one line of up to 500 characters." }, 400)
+    nudges.push(text)
+    return c.json({ queued: nudges.length })
+  })
+  app.get("/driver/nudge", (c) => c.json(nudges.splice(0)))
 
   return app
 }

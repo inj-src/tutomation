@@ -53,7 +53,7 @@ Side panel                           Udvash tab (content script)
 | `grade <category> <question>` | opens the next script, scrapes it and solves it in one driver turn |
 | `scrape [--refresh-ref]` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/`; the question/sample-answer image is captured once per question and reused |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
-| `submit` | the approval dialog (skipped for clean grades in yolo mode), then the portal submit; prints SUBMITTED and what the portal opened next, re-solve, skipped, or STOP when the portal did not confirm |
+| `submit` | the approval dialog (skipped for clean grades in yolo mode), then the portal submit; prints SUBMITTED and what the portal opened next, re-solve, skipped, or STOP when the portal did not confirm (in yolo mode NOT CONFIRMED instead: the script is never sent again, is listed for the teacher, is let go if still open, and the batch carries on) |
 | `release` | lets the running script go: the page's own Exit button when the tab shows it, else the portal's "switch without completing" call, after which the tab is taken back to the list (the page would still look open) |
 | `skip "<reason>"` | Exit plus add the script `Id` to the session skip list |
 | `log` | prints `log.jsonl` |
@@ -81,7 +81,7 @@ fx's command deadline writes its result after that.
 commands on the driver model against a scripted portal (`apps/extension/eval/`):
 18 scenarios (by name, cold numbers, login page, another script running, the
 same script left open, low confidence, wrong question, late result, re-solve,
-skip, handed-back skip, a 4-script batch, yolo mode, an unconfirmed submit,
+skip, handed-back skip, a 4-script batch, yolo mode, an unconfirmed submit (and one in yolo mode),
 online-written, nothing pending, tab not ready, a tab slow to show the next script in a yolo batch, Bangla). The fake portal uses
 real-style labels (`U2-Q5`, with a version) and does "Submit & Next" as the
 live portal does: the next script of the question opens and locks at once.
@@ -439,3 +439,15 @@ is restored. This replaced a Chrome-debugger screenshot, which showed a
 "being debugged" bar. `captureVisibleTab` accepts no per-site permission, so
 the manifest has `<all_urls>`; content scripts still run only on the portal.
 The Udvash tab must be the visible tab during `scrape`; it is brought to front.
+
+## Driver link (dev build)
+
+The dev side panel logs what the driver runs and says (`command`, `result`,
+`user`, `reply`, `typed`) to `runs/driver-log.jsonl` through the runs server, and
+polls it every 5 s for nudges: one line posted to `POST /driver/nudge` (with the
+header `x-tutomation-nudge: 1`) is typed into the terminal as the teacher would
+type it. A local watcher uses this to keep a long yolo batch going when the
+driver stops over something trivial. Web pages cannot reach it: a web origin or
+a foreign Host is refused, and the custom header needs a CORS preflight the
+server never answers. The production build has neither.
+

@@ -157,9 +157,11 @@ was an assumption, so there is no cutoff. Instead:
 
 ## Solver
 
-A fresh headless `createFxAgent` on `gpt-6.2-sol` (effort low) per script,
+A fresh headless `createFxAgent` on `gpt-6.1-terra` (effort medium) per script,
 running in the side panel with libfx's own `codex` provider and the teacher's
-ChatGPT login (works from an extension page; verified live). `SolverModel`
+ChatGPT login (works from an extension page; verified live). Against
+gpt-6.2-sol low on the last 50 graded scripts (2026-11-29), terra medium gave
+the same marks on 47/50 at about a third of the cost and ~30% faster. `SolverModel`
 (`packages/annotate/src/models.ts`) can instead route it through the local CLI
 proxy (OpenAI Chat Completions, effort as a model-name suffix). Gemini 4
 Hydrogen (high) was tried that way on 2026-11-25: much more specific comments,

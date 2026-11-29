@@ -12,7 +12,7 @@ import { freshCredentials, saveCredentials } from "./chatgpt-auth"
  * stricter); its commenting pattern is now in the solver prompt. To use it:
  * `{ via: "cliproxy", id: "gemini-4-hydrogen", effort: "high" }`.
  */
-const SOLVER_MODEL: SolverModel = { via: "codex", id: "gpt-6.2-sol", effort: "low" }
+const SOLVER_MODEL: SolverModel = { via: "codex", id: "gpt-6.1-terra", effort: "medium" }
 
 /** The CLI proxy's client key, from `WXT_CLIPROXY_API_KEY` in apps/extension/.env.local (not committed). */
 function cliproxyKey() {

@@ -49,7 +49,7 @@ Side panel                           Udvash tab (content script)
 | command | does |
 |---|---|
 | `navigate [category] [question]` | lists categories, or a category's pending questions, or opens a question's next script |
-| `grade` | scrapes and solves the script open in the tab (the teacher's, or the one Submit & Next opened); refuses a page whose script is no longer running |
+| `grade` | scrapes and solves the script open in the tab (the teacher's, or the one Submit & Next opened); waits up to 15 s for a tab still loading it (and loads a question's display page again once if the account runs a script of that question the tab does not show), then refuses a page whose script is no longer running |
 | `grade <category> <question>` | opens the next script, scrapes it and solves it in one driver turn |
 | `scrape [--refresh-ref]` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/`; the question/sample-answer image is captured once per question and reused |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
@@ -82,7 +82,7 @@ commands on the driver model against a scripted portal (`apps/extension/eval/`):
 18 scenarios (by name, cold numbers, login page, another script running, the
 same script left open, low confidence, wrong question, late result, re-solve,
 skip, handed-back skip, a 4-script batch, yolo mode, an unconfirmed submit,
-online-written, nothing pending, tab not ready, Bangla). The fake portal uses
+online-written, nothing pending, tab not ready, a tab slow to show the next script in a yolo batch, Bangla). The fake portal uses
 real-style labels (`U2-Q5`, with a version) and does "Submit & Next" as the
 live portal does: the next script of the question opens and locks at once.
 Nothing reaches Udvash. `DRIVER_MODELS`, `REPEATS` and `ONLY` pick what runs;

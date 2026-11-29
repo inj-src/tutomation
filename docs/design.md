@@ -48,16 +48,79 @@ Side panel                           Udvash tab (content script)
 
 | command | does |
 |---|---|
-| `navigate [category] [entry]` | lists categories, or a category's entries, or opens an entry's next script |
-| `grade <category> <entry>` | opens the next script, scrapes it and solves it in one driver turn |
+| `navigate [category] [question]` | lists categories, or a category's pending questions, or opens a question's next script |
+| `grade` | scrapes and solves the script open in the tab (the teacher's, or the one Submit & Next opened); refuses a page whose script is no longer running |
+| `grade <category> <question>` | opens the next script, scrapes it and solves it in one driver turn |
 | `scrape [--refresh-ref]` | reads the open script: ids, `MarksPerQuestion`, time left, images written under `/run/<Id>/`; the question/sample-answer image is captured once per question and reused |
 | `solve [--note "…"]` | runs the headless solver; prints `{marks, summary, confidence, flags}` |
-| `submit` | opens the approval dialog and blocks; prints `submitted`, `resolve`, `skipped` or `not-saved` |
-| `release` | sends Exit for whatever script is running (the site's own Exit) |
+| `submit` | the approval dialog (skipped for clean grades in yolo mode), then the portal submit; prints SUBMITTED and what the portal opened next, re-solve, skipped, or STOP when the portal did not confirm |
+| `release` | lets the running script go: the page's own Exit button when the tab shows it, else the portal's "switch without completing" call, after which the tab is taken back to the list (the page would still look open) |
 | `skip "<reason>"` | Exit plus add the script `Id` to the session skip list |
 | `log` | prints `log.jsonl` |
 
 The driver's instructions live in the workspace `/AGENTS.md`.
+
+Categories go by their list number. Questions go by the exam's own label as
+the portal shows it, lower-cased (`U2-Q16` is `u2-q16`), with `-en`/`-bn`
+added only when both versions of a label are pending. The bare question number
+(`16`, `q16`) works when exactly one entry has it; otherwise the command
+lists the matches. An earlier listing numbered questions by row next to a
+separate question column, and the driver graded the wrong question when the
+teacher said "question 3". `grade` and `navigate` fetch the question list
+themselves when it was not shown yet. A script
+skipped this session that the portal hands back is let go again at once, so
+it never blocks the account.
+
+Commands write through the workspace's own file system: just-bash refuses a
+command's `ctx.fs` once that command has answered, and grading that runs past
+fx's command deadline writes its result after that.
+
+### Driver eval
+
+`pnpm --filter extension eval:driver` runs the real `AGENTS.md` and workspace
+commands on the driver model against a scripted portal (`apps/extension/eval/`):
+18 scenarios (by name, cold numbers, login page, another script running, the
+same script left open, low confidence, wrong question, late result, re-solve,
+skip, handed-back skip, a 4-script batch, yolo mode, an unconfirmed submit,
+online-written, nothing pending, tab not ready, Bangla). The fake portal uses
+real-style labels (`U2-Q5`, with a version) and does "Submit & Next" as the
+live portal does: the next script of the question opens and locks at once.
+Nothing reaches Udvash. `DRIVER_MODELS`, `REPEATS` and `ONLY` pick what runs;
+reports go to `runs/driver-eval/`. On 2026-11-26, after the fixes above:
+gpt-6.2-sol low 45/45, gpt-6-luna low 44/45 (before: 34/45 and 28/45). With
+the real submit and the batch, yolo and unconfirmed scenarios: gpt-6.2-sol
+low 18/18.
+
+Since 2026-11-29 the fake portal also copies the live portal's flaws: the
+running check names only exam, subject and set; the "switch without completing"
+call leaves the tab on a script that only looks open; a submit from such a page
+is refused and a new script handed out. Seven scenarios cover them
+(back-to-back, in-a-row, stale tab, a script of another question of the same
+exam running, a stale page beside a running sibling, the script let go while
+its review is open). `eval:driver` runs the cases in parallel
+(`eval/parallel.mjs`: `JOBS` processes, default 6, each a `SHARD=k/n` of the
+cases with its own module state) and merges the reports; one run of all 25
+takes about 1.5 minutes instead of 7. `eval:driver:serial` runs them in one
+process.
+
+### Live portal state
+
+Every command starts from `observePortal()`, which reads the tab and the
+account's running check together: login, idle, stale (the tab shows a script
+that is not running), open (the tab shows the running script), or elsewhere (a
+script runs that the tab does not show). `status` prints it. The open script
+the side panel remembers is only trusted while the portal agrees: `solve` and
+`submit` check it first, and `submit` checks it again just before sending,
+since the review can take minutes. The script's tab is pinned when it is
+opened; its review follows that tab (shown again after a reload, ended if the
+tab moves to another script or closes) and nothing else can be opened or
+released while it waits. A late grading result is dropped if its script is no
+longer open, and letting a script go drops its queued messages.
+
+The running check's full reply names the question (from its nested detail
+object) and the student, so "open" means the same question and the same
+student. A key the portal gives only in part still matches on the parts it has
+(the `partial-running` scenario keeps that path tested).
 
 ### Hard stops
 
@@ -66,7 +129,10 @@ The driver stops, explains in the terminal, and waits for the user when:
 1. the tab lands on the login page;
 2. a running evaluation exists for a different entry (it may `release` it);
 3. the open page's student id or page count differs from what was solved;
-4. the solver reports low confidence or flags blank, unreadable, or wrong-question;
+4. the solver reports low confidence or flags unreadable, partial-pages,
+   needs-human or upload-error (a blank script or a rejected answer graded 0
+   is routine and does not stop it; a solution saved under the older marking
+   of those is graded again, never submitted);
 5. marks fall outside `0…MarksPerQuestion`;
 6. any tool error it cannot explain.
 
@@ -86,8 +152,8 @@ is seconds; see `site.md`). The "submits stop saving after 5 minutes" belief
 was an assumption, so there is no cutoff. Instead:
 
 - solutions are cached by script `Id`, so a reopened script is not re-solved;
-- after posting, `submit` checks the save actually happened (next script or no
-  running script, pending count dropped) and otherwise reports `not-saved`.
+- after posting, `submit` checks the portal's `redirectMsg=SuccessFully Update`
+  and otherwise tells the driver to stop and never resubmit.
 
 ## Solver
 
@@ -113,9 +179,9 @@ oldest image, the sample answer (found 2026-11-25). Its JS tools:
 |---|---|
 | `rotate(page, 90/180/270)` | the model decides orientation; returns the upright page with the grid |
 | `zoom(page, x1, y1, x2, y2)` | returns that region with a finer grid, still in page units |
-| `annotate(page, marks[], preview?)` | sets the page's marks; returns text only, or the rendered page when asked or when a comment had to cover writing (then it asks for that comment shorter) |
+| `annotate(page, marks[], preview?)` | sets the page's marks; returns text only, or the rendered page when asked; refused for a comment whose maths does not typeset |
 | `preview(page)` | returns the rendered page exactly as it would be submitted |
-| `finish(marks, summary, confidence, flags)` | ends the run; refused if marks are out of range, no page has a mark, or the scores do not add up; refused once while a comment still covers writing |
+| `finish(marks, summary, confidence, flags)` | ends the run; refused if marks are out of range, no page has a mark, or the scores do not add up; refused once for a total off the 0.5 grid; re-checks every comment's maths |
 
 The solver usually annotates every page and finishes in one reply.
 
@@ -160,9 +226,12 @@ The solver usually annotates every page and finishes in one reply.
   crosses writing (more than 0.5% of its box) is outlined in the colour of the
   paper round it, so it stays readable without a visible border. The outline
   costs about 1 ms a page.
-  If more than 2.5% of a comment's box is writing (`CROWDED`), the solver is
-  sent back once to shorten it to about 6 words, merge it or drop it. Measured
-  2026-11-25: clean comments cover under 1%, ones written over a line 3–8%.
+  If its best spot still overlaps another mark, or more than 2.5% of its box is
+  writing (`CROWDED`; clean comments cover under 1%, ones written over a line
+  3–8%), the page is extended instead, as Udvash's own editor does: white space
+  is added below the page, the comment is written there as "(1) ...", and a
+  small "(1)" goes on blank paper by its writing. The taller page is what is
+  submitted (the portal reads its real size from the JPEG).
 - **Background** around the photo (the desk, a laptop, a dark frame) is found
   as whole neighbourhoods much darker than the paper. Text never goes there:
   red on a dark desk cannot be read.
@@ -194,17 +263,50 @@ Carried over from v1, to be refined later:
 - comments are in the script's version, the language the question is printed in
   (a Bangla-version script gets Bangla comments even where the student wrote only
   formulas), never contain an em or en dash (the prompt forbids them and
-  `plainDashes` turns any that slip through into " - "), specific about what is wrong or missing (usually 2–6 words, up to ~12),
+  `plainDashes` turns any that slip through into " - "), specific about what is wrong or missing (no word limit; one point each),
   attached to the student's own lines, and wrapped when long; they may copy wording
   from the sample answer or quote the student;
 - process right, result wrong (a calculation slip, a misspelt name): the process
   keeps its marks; only the result loses them;
 - underline wrong lines or portions, circle wrong words or formulas, tick
-  correct portions where useful; mix freely.
+  correct portions where useful; mix freely. No crosses: Udvash's teachers
+  don't use them, so the solver's tool no longer offers one (the renderer still
+  draws them for old results);
+- comments read like a busy examiner's margin notes: only the expected term,
+  item or value (`পাতিত পানি কাই`, `x = 0, ½`), never a sentence and never
+  words that just say it is missing or wrong (`উল্লেখ নেই`, `লেখা হয়নি`);
+- maths: a complete but wrong answer gets one mark on the critical line where
+  it first goes wrong, with that line corrected; an unfinished one gets only its
+  one next step (and the final result when missing), continuing the student's
+  own method, as a `next` comment, never the rest of the solution. `annotate`
+  sends back any comment over 2 lines or 3 formulas (`commentTooLong`; on
+  2026-11-29 a near-blank answer got a 4-line derivation), counting comments
+  whose boxes mostly cover each other as one (the solver then split the
+  derivation over four). A comment never repeats a line the student already
+  wrote correctly: only the wrong part is marked, and an unjustified jump gets
+  the step that should have come next. `nextLineSpot` puts
+  it on the blank paper just below the last written line, from its left edge;
+  past 40% of the page height down it only takes spots with no line of
+  writing between them and that line (a ruled margin line does not count). The solver's own line breaks are kept and a line of
+  working is never split;
+- maths in a comment is LaTeX between single dollar signs (`$\frac{1}{2} g t^2$`,
+  chemistry in `$\ce{...}$`), words and Bangla outside them. It is typeset
+  by MathJax (mathjax-full, TeX to SVG with no font cache) and the glyph
+  outlines are drawn as canvas paths, so no maths font is needed in Node or
+  the browser. It cannot reach the page broken: `annotate` typesets every
+  formula and sends back one that fails (unclosed `$`, unknown command, LaTeX
+  outside the dollars, Bangla inside them; `commentProblems` in
+  comment-text.ts), `finish` checks them all again, a formula wider than the
+  page is shrunk to fit, and anything that still fails while drawing is
+  written as plain text. A minus sign (−) is quietly turned into a hyphen;
+- a blank script (nothing written, or only the question number and stray
+  marks) gets 00 and one comment with the key line(s) of the sample answer,
+  flagged `blank`; `finish` refuses a blank script without them. Yolo submits
+  it like any clean grade;
 - a part left unattempted (blank, or just its label) gets no mark at all, not even
   `00`: its 0 is implied;
-- one score per lettered part; a question without lettered parts gets one score,
-  never one per mark-distribution point;
+- exactly one score per script, the total, even when the question has lettered
+  parts or several mark-distribution points (`finish` rejects more than one);
 - every score is underlined by hand, rising slightly to the right, in one of four
   styles (straight, swoosh, double, flick; `scoreLineStrokes`);
 - circled words get one of four hand-drawn rings, mixed across the page (once
@@ -216,14 +318,17 @@ holds the exact comments, and `finish` checks them word for word):
 
 | Case | Marks | Comment | Flag |
 | --- | --- | --- | --- |
-| Answer to another question | `strike`, 00 | in-branch: "প্রশ্নের ক্রমানুসারে উত্তর করবে"; online: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে" | `wrong-question` |
-| PDF, screenshot, typed answer, picture | `strike`, 00 | "প্রশ্নের লিখিত উত্তরপত্র আপলোড করবে" / "The answers should be handwritten." | `not-handwritten` |
-| Completely irrelevant picture or writing | `strike`, 00 | "অপ্রাসঙ্গিক" / "Irrelevant" | `irrelevant` |
+| Answer to another question | `strike` | in-branch: "প্রশ্নের ক্রমানুসারে উত্তর করবে" / "Answer according to the question order."; online: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে" | `wrong-question` |
+| PDF, screenshot, typed answer, picture | `strike` | "প্রশ্নের লিখিত উত্তরপত্র আপলোড করবে" / "The answers should be handwritten." | `not-handwritten` |
+| Completely irrelevant picture or writing | `strike` | "অপ্রাসঙ্গিক" / "Irrelevant" | `irrelevant` |
 | Page in one flat colour (upload fault) | 00 if no page can be graded | "Please Contact with-01313368707/01713236955" | `upload-error` |
 
 The flat-colour page is found in code (`isSingleColour`), not by the model:
 the comment is placed for it, and the solver is told to leave that page alone.
 SAQ scripts count as in-branch (scanned paper), online-written as phone photos.
+A rejected answer carries only the diagonal strike and the comment: no score
+on the page (`finish` refuses one). Its 0 goes in Obtained when it is
+submitted.
 
 ## Approval and submit
 
@@ -236,26 +341,62 @@ the teacher decides:
 - **Approve**, **Re-solve** (the driver asks the teacher what was wrong and runs
   `solve --note`), and **Skip** (releases the script and adds it to the skip list).
 
-The dialog is a dev-mode check only: in production the driver submits without it.
+**Yolo mode** is a switch in the side panel header (`chrome.storage.local`).
+With it on, `submit` approves a grade without the dialog, but only a clean
+one: marks within range, confidence at least 0.6, no flags, and not a re-solve
+the teacher asked for. Anything else still shows the dialog. The driver can read the mode but has no command to
+change it. The decision log marks such entries `auto`.
 
 The pending review lives in `chrome.storage.session`; closing the dialog keeps
 it, and the side panel's **Review pending** button reopens it.
 
-**`submit` is a stub (2026-11-04).** Approve records the decision and sends
-nothing to the portal; the driver is told to stop. The agent has no other path
-to the portal: just-bash has no network (`curl`/`wget` are not registered) and
-fx's own fetch only reaches the model bridge. The real submission will mirror
-the portal's form POST (`/Teacher/SaqEvaluation/ExamSaqEvaluationOrExit`, the
-annotated JPEG as `data:image/jpeg;base64,…` in `AnnotationImage`, see
-`site.md`) and is enabled deliberately, with the first real submission done by
-the teacher.
+**Submitting (since 2026-11-26).** On approval the content script does what
+the page's own "Submit & Next" does once its checks pass:
+- it puts each annotated page (JPEG data URL) into that page's `AnnotationImage`
+  field, matched by the slider id the field carries as its class;
+- it sets `Marks` and `FormSubmitText`;
+- it calls the form's native `submit()`.
+
+The page's own button cannot be used because it insists on an annotation drawn
+in its own editor.
+
+The marks and page bytes are read once, before the dialog opens, and exactly
+those are submitted. A later re-solve cannot change what was approved. Each
+page is matched to its field by the image URL it was made from, not by
+position. A script is sent at most once per session: after the page accepts
+it, it counts as sent, confirmed or not. Skip and the handed-back check let go
+of one named script only.
+
+Known gap: the extension does not detect the teacher submitting the same script
+by hand from a second tab. The side panel waits for the tab's navigation and reads
+`redirectMsg`.
+
+The portal then has already opened, and locked, the next script of the same
+question. `submit` says so: within the teacher's request the driver runs `grade` on it at
+once; when the request is done it stops and leaves that script open, so the
+teacher checks back to back as with the portal's own Submit & Next. The driver
+never releases on its own, only when the teacher asks. The first live submit (one Chemistry-II script, approved by the teacher)
+confirmed all of this; see `site.md`.
+
+The agent has no other path to the portal: just-bash has no network
+(`curl`/`wget` are not registered), and fx's own fetch only reaches the model
+bridge.
 
 ## Persistence
 
 - The fx terminal session is saved in IndexedDB and resumes when the panel
   reopens.
+- Each graded script (question, pages, `solution.json`, annotated pages) is
+  kept in IndexedDB, the newest 200. The dev build also sends it to the runs
+  server (`apps/extension/dev/runs-server.ts`, Hono on 127.0.0.1:8732), which
+  starts and stops with `pnpm dev` through WXT's server hooks and writes it to
+  `runs/` in the capture format, so `pnpm --filter @repo/annotate prototype`
+  can re-run the solver on it. A re-solve replaces that script's folder.
+  Production builds send nothing.
 - Each reviewed script appends an entry to the decision log (`chrome.storage.local`):
-  `Id`, entry, the solver's marks, decision, confidence, flags, duration.
+  `Id`, entry, the solver's marks, decision, confidence, flags, duration,
+  whether the portal confirmed it (`submitted`), yolo (`auto`), and how long
+  the script was open.
 
 ## Layout
 

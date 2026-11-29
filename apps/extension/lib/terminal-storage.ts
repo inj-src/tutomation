@@ -1,5 +1,7 @@
 import { createStore, del, delMany, get, promisifyRequest, set, update } from "idb-keyval"
 
+import { DRIVER_MODEL } from "./codex-bridge"
+
 /**
  * Everything the fx terminal keeps between side-panel openings, in the
  * extension's IndexedDB: conversations, settings, the ChatGPT login and prompt
@@ -29,10 +31,34 @@ function commitRevisioned(key: string, bytes: Uint8Array, expected: string | und
   })
 }
 
+/** The driver's model as fx names it. */
+const PINNED_MODEL = `openai/${DRIVER_MODEL.id}`
+
+/**
+ * fx records the model in each session (its preferences and every turn) and
+ * resumes on it, ahead of FX_MODEL. Every driver request runs on the pinned
+ * model anyway (see codex-bridge.ts), so a session saved under any other model,
+ * of any provider, is loaded as the current one; otherwise fx keeps showing,
+ * and asking for, the old name.
+ */
+export function withDriverModel(bytes: Uint8Array) {
+  const text = new TextDecoder().decode(bytes)
+  const pinned = text.replace(/"model":"[\w.-]+\/[^"]+"/g, `"model":"${PINNED_MODEL}"`)
+  return pinned === text ? bytes : new TextEncoder().encode(pinned)
+}
+
+/**
+ * fx's own settings. Its `model` setting (saved by a past `/model` pick) beats
+ * FX_MODEL and the session, so it always reads as the pinned model.
+ */
+export async function readConfig(id: string, stored: () => Promise<string | null>) {
+  return id === "model" ? PINNED_MODEL : stored()
+}
+
 export const terminalStorage = {
   configStore: {
-    async get(id: string) {
-      return (await get<string>(`config:${id}`, database)) ?? null
+    get(id: string) {
+      return readConfig(id, async () => (await get<string>(`config:${id}`, database)) ?? null)
     },
     set(id: string, value: string) {
       return set(`config:${id}`, value, database)
@@ -67,7 +93,8 @@ export const terminalStorage = {
 
   sessionStore: {
     async load(id: string) {
-      return (await get<Revisioned>(`session:${id}`, database)) ?? null
+      const saved = (await get<Revisioned>(`session:${id}`, database)) ?? null
+      return saved && { ...saved, bytes: withDriverModel(saved.bytes) }
     },
     commit(id: string, bytes: Uint8Array, expectedRevision: string | undefined) {
       return commitRevisioned(`session:${id}`, bytes, expectedRevision, "FX_SESSION_REVISION_CONFLICT", (store) =>

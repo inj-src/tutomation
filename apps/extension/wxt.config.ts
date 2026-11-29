@@ -2,17 +2,36 @@ import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import { defineConfig } from "wxt"
 
+import { startRunsServer } from "./dev/runs-server"
+
 // fx's terminal runtime, served as an extension asset (its own relative URL breaks in dev pre-bundling).
 const fxTermWasm = fileURLToPath(new URL("./node_modules/libfx/fx-term.wasm", import.meta.url))
+// The dev build sends each graded script here; the runs server writes them to the repo's runs/ folder.
+const runsDir = fileURLToPath(new URL("../../runs", import.meta.url))
+let stopRunsServer: (() => Promise<void>) | null = null
 
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
+  hooks: {
+    "server:started": async () => {
+      try {
+        stopRunsServer = await startRunsServer(runsDir)
+      } catch (error) {
+        console.warn(`Runs server did not start (${error instanceof Error ? error.message : error}); graded scripts stay in the extension only.`)
+      }
+    },
+    "server:closed": async () => {
+      await stopRunsServer?.()
+      stopRunsServer = null
+    },
+  },
   vite: () => ({
     plugins: [tailwindcss()],
     resolve: { alias: [{ find: /^@fx\/terminal\.wasm(?=\?|$)/, replacement: fxTermWasm }] },
   }),
-  manifest: {
-    name: "Tutomation",
+  // The dev server's build is named "Dev: Tutomation", so chrome://extensions shows which one is loaded.
+  manifest: ({ command }) => ({
+    name: command === "serve" ? "Dev: Tutomation" : "Tutomation",
     description: "Agent-first assistant for Udvash script evaluation",
     permissions: ["sidePanel", "tabs", "storage"],
     host_permissions: [
@@ -31,5 +50,5 @@ export default defineConfig({
     content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
     action: { default_title: "Open Tutomation" },
     side_panel: { default_path: "sidepanel/index.html" },
-  },
+  }),
 })

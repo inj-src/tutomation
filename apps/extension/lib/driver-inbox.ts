@@ -45,6 +45,12 @@ export function tellDriver(text: string) {
   schedule()
 }
 
+/** Drops messages not yet delivered (their script was let go). */
+export function forgetDriverMessages() {
+  queue.length = 0
+  schedule()
+}
+
 function schedule() {
   if (timer) clearTimeout(timer)
   timer = null

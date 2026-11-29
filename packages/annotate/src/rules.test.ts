@@ -12,3 +12,9 @@ describe("plain dashes", () => {
     expect(plainDashes("well-labelled diagram")).toBe("well-labelled diagram")
   })
 })
+
+describe("minus signs", () => {
+  it("become a hyphen", () => {
+    expect(plainDashes("1 − x")).toBe("1 - x")
+  })
+})

@@ -538,6 +538,54 @@ export function blankSpot(ink: InkMap, target: Rect, size: { w: number; h: numbe
   return { box: best, cost: bestCost }
 }
 
+/**
+ * Whether a line of writing crosses the band between `y1` and `y2` from `x1` to `x2`: a strip of a few rows
+ * with ink across a good part of the width. A ruled margin line or a speck crossing the band does not count.
+ */
+function writingBetween(ink: InkMap, x1: number, x2: number, y1: number, y2: number) {
+  const strip = 4
+  const enough = Math.max(24, (x2 - x1) * 0.03) * strip
+  for (let y = y1; y + strip <= y2; y += strip) if (inkIn(ink, { x1, y1: y, x2, y2: y + strip }) > enough) return true
+  return false
+}
+
+/**
+ * Finds blank paper for the next line of working: below `target` (the
+ * student's last line), starting from its left edge, the way a teacher writes
+ * the missing step under where the student stopped. Nearer the line and
+ * nearer its left edge is better; writing and red marks are avoided as in
+ * `blankSpot`. Falls back to `blankSpot` when there is no room below.
+ */
+export function nextLineSpot(ink: InkMap, target: Rect, size: { w: number; h: number }, taken: readonly Rect[] = [], gap = 8): { box: Rect; cost: number } {
+  const pad = 4
+  const candidates: Rect[] = []
+  const sx = Math.max(8, Math.round(size.w / 6))
+  const sy = Math.max(6, Math.round(size.h / 4))
+  const left = Math.max(pad, target.x1 - size.w * 0.25)
+  const near = target.y2 + ink.height * 0.4
+  for (let y = target.y2 + gap / 2; y + size.h <= ink.height - pad; y += sy) {
+    for (let x = left; x + size.w <= Math.min(ink.width - pad, Math.max(target.x2, left + size.w) + sx); x += sx) {
+      const c = { x1: Math.round(x), y1: Math.round(y), x2: Math.round(x) + size.w, y2: Math.round(y) + size.h }
+      // Further down, only where blank paper runs from the last line to the spot: past other writing it would read as that writing's.
+      if (c.y2 > near && writingBetween(ink, c.x1, c.x2, target.y2 + gap / 2, c.y1)) continue
+      candidates.push(c)
+    }
+  }
+  if (!candidates.length) return blankSpot(ink, target, size, taken, gap)
+  const cost = (c: Rect) =>
+    inkIn(ink, c) * INK_COST + offIn(ink, c) * OFF_COST + overlapArea(c, taken) * TAKEN_COST + (c.y1 - target.y2) * 1.5 + Math.abs(c.x1 - target.x1) * 0.5
+  let best = candidates[0]!
+  let bestCost = cost(best)
+  for (const c of candidates) {
+    const k = cost(c)
+    if (k < bestCost) {
+      best = c
+      bestCost = k
+    }
+  }
+  return { box: best, cost: bestCost }
+}
+
 /** Ink just around a text box counts this much per pixel: a number squeezed between lines looks cramped. */
 const CROWD_COST = 2
 

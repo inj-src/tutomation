@@ -1,6 +1,7 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
-import { inkMap, isSingleColour, type InkMap } from "./ink"
-import { coverage, CROWDED, drawMarks, placeMarks, type PlacedMark } from "./render"
+import { inkMap, isSingleColour, overlapArea, type InkMap } from "./ink"
+import { commentProblems, commentTooLong } from "./comment-text"
+import { drawMarks, extensionOf, placeMarks, type PlacedMark } from "./render"
 import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { SOLVER_INSTRUCTIONS } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
@@ -39,10 +40,6 @@ export interface Platform {
 /** Images sent to the model use JPEG (5–6× smaller than lossless PNG, preventing libfx image eviction). */
 const MODEL_JPEG_QUALITY = 0.82
 
-/** What the solver is told when a page has no blank paper left for some comments. */
-const crowdedAdvice = (page: number, texts: string[]) =>
-  `Page ${page} has no blank paper left for ${texts.length === 1 ? "this comment" : "these comments"}, so ${texts.length === 1 ? "it is" : "they are"} written over the student's writing: ${texts.map((t) => `"${t}"`).join(", ")}. Shorten each to about 6 words, merge two into one, or drop the least important (its point can go in another comment), and call annotate for page ${page} again with all its marks.`
-
 export interface SolverOptions {
   /** Tighten marks to the student's ink. */
   snap: boolean
@@ -69,8 +66,6 @@ interface Page {
   /** Marks placed by code, not the solver: the comment on a single-colour page. */
   fixed: Mark[]
   ink?: InkMap
-  /** Comments the last \`annotate\` had to write over the student's writing. */
-  crowded?: string[]
 }
 
 /** A tool result with images, in libfx's shape (`libfx.tool-result`). */
@@ -102,8 +97,8 @@ export function createSolver(input: {
   let result: SolverResult | null = null
   let maxMarks: number | undefined
   let flow: ScriptFlow | undefined
-  /** Whether \`finish\` has already sent crowded comments back once. */
-  let pushedBack = false
+  /** Marks off the half-mark grid that \`finish\` has sent back once; the same marks again are taken as meant. */
+  let oddMarksAsked: number | null = null
   /** Pages that arrived as one flat colour (upload faults), 1-based. */
   const flat = () => pages.flatMap((p, i) => (p.fixed.length ? [i + 1] : []))
 
@@ -148,11 +143,20 @@ export function createSolver(input: {
     return canvas
   }
 
+  /** The page with its marks, as submitted: taller than the scan when comments had to go in white space below it. */
   function rendered(page: Page): { canvas: Canvas; placed: PlacedMark[] } {
-    const canvas = upright(page)
-    const ctx = canvas.getContext("2d")
-    const placed = placeMarks(ctx, inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap })
-    drawMarks(ctx, placed)
+    const base = upright(page)
+    const placed = placeMarks(base.getContext("2d"), inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap })
+    const extra = extensionOf(placed, base.height)
+    let canvas = base
+    if (extra) {
+      canvas = platform.createCanvas(base.width, base.height + extra)
+      const ctx = canvas.getContext("2d")
+      ctx.fillStyle = "white"
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(base, 0, 0)
+    }
+    drawMarks(canvas.getContext("2d"), placed, base)
     return { canvas, placed }
   }
 
@@ -205,7 +209,7 @@ export function createSolver(input: {
             type: "array",
             items: {
               type: "object",
-              properties: { kind: { enum: ["underline", "circle", "tick", "cross", "correct", "strike", "comment", "score"] }, box, text: { type: "string" } },
+              properties: { kind: { enum: ["underline", "circle", "tick", "correct", "strike", "comment", "score"] }, box, text: { type: "string" }, next: { type: "boolean" } },
               required: ["kind", "box"],
               additionalProperties: false,
             },
@@ -220,19 +224,32 @@ export function createSolver(input: {
         const page = pageOf(n)
         if (page.fixed.length) return `Page ${n} is a single-colour page (an upload fault) and is already marked; leave it as it is.`
         // Hard rule: no em or en dashes in anything written on the page.
-        page.marks = marks.map((m) => (m.text ? { ...m, text: plainDashes(m.text) } : m))
+        const cleaned = marks.map((m) => (m.text ? { ...m, text: plainDashes(m.text) } : m))
+        // Maths in a comment is LaTeX between $...$, typeset on the page; anything that cannot be typeset goes back.
+        const broken = cleaned.filter((m) => m.kind === "comment" && m.text).map((m) => ({ text: m.text!, problems: commentProblems(m.text!) })).filter((c) => c.problems.length)
+        if (broken.length) {
+          return `Error: nothing was placed on page ${n}. ${broken.map((c) => `"${c.text}": ${c.problems.join("; ")}`).join(". ")}. Write maths in LaTeX between single dollar signs ($t_1 t_2 = \\frac{2u^2}{g}$) and words outside them, then call annotate for page ${n} again with all its marks.`
+        }
+        // A comment is a margin note: a worked solution written for the student goes back.
+        // Comments on the same writing count as one, so a solution split over several comments goes back too.
+        const long = sameWriting(cleaned.filter((m) => m.kind === "comment" && m.text)).flatMap((group) => {
+          const text = group.map((m) => m.text!).join("\n")
+          const why = commentTooLong(text)
+          return why ? [`${group.map((m) => `"${m.text}"`).join(" + ")} (${why}${group.length > 1 ? ", counting comments on the same writing as one" : ""})`] : []
+        })
+        if (long.length) {
+          return `Error: nothing was placed on page ${n}. Too long: ${long.join(", ")}. Do not solve the question for the student: give only the one step they missed next and, if missing, the final result. Call annotate for page ${n} again with all its marks.`
+        }
+        page.marks = cleaned
         const { canvas, placed } = rendered(page)
         const snappable = placed.filter((p) => ["underline", "circle", "tick", "cross"].includes(p.mark.kind))
         const snapped = snappable.filter((p) => p.snapped).length
-        const ink = inkOf(page)
-        page.crowded = placed.filter((p) => p.mark.kind === "comment" && p.textBox && coverage(ink, p.textBox) > CROWDED).map((p) => p.mark.text ?? "")
+        const below = placed.filter((p) => p.extended).length
         const note = [
           `Page ${n}: ${marks.length} marks placed`,
           ...(snappable.length ? [`(${snapped}/${snappable.length} snapped to ink)`] : []),
+          ...(below ? [`; ${below} comment(s) had no blank paper beside their writing, so they are written in white space added below the page, numbered at their writing`] : []),
         ].join(" ")
-        if (page.crowded.length) {
-          return image(`${note}. ${crowdedAdvice(n, page.crowded)}`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
-        }
         if (preview) return image(`${note}. Check that each sits cleanly on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
         return `${note}.`
       },
@@ -256,22 +273,39 @@ export function createSolver(input: {
         if (maxMarks !== undefined && (input.marks < 0 || input.marks > maxMarks)) {
           return `Error: marks (${input.marks}) must be between 0 and ${maxMarks}. Fix and call finish again.`
         }
+        const offGrid = (n: number) => Math.abs(n * 2 - Math.round(n * 2)) > 1e-9
+        if (offGrid(input.marks) && !(maxMarks !== undefined && offGrid(maxMarks)) && oddMarksAsked !== input.marks) {
+          oddMarksAsked = input.marks
+          return `Error: ${input.marks} is not a multiple of 0.5. Marks follow the units in the sample answer's mark distribution, usually 0.5 or 1; a slip costs 0.5 or the whole point, not 0.25. Fix the total and your score mark, then call finish again. Only if the distribution itself gives a point 0.25, call finish again with the same marks.`
+        }
         const allFlat = flat().length === pages.length
         if (allFlat && input.marks !== 0) return "Error: every page is a single-colour upload fault, so marks must be 0. Call finish again."
         const totalMarksCount = pages.reduce((n, p) => n + p.marks.length, 0)
-        if (totalMarksCount === 0 && !input.flags.includes("blank") && !allFlat) {
-          return "Error: no marks placed on any page. Annotate at least one page before calling finish."
+        if (totalMarksCount === 0 && !allFlat) {
+          return input.flags.includes("blank")
+            ? `Error: a blank script still gets marked: ${BLANK_MARKS}. Call annotate for page 1, then finish again.`
+            : "Error: no marks placed on any page. Annotate at least one page before calling finish."
         }
         const marks = pages.flatMap((p) => p.marks)
+        if (input.flags.includes("blank") && !allFlat) {
+          const problems = [
+            ...(input.marks !== 0 ? ["marks must be 0"] : []),
+            ...(!marks.some((m) => m.kind === "score") ? ["write the score 00"] : []),
+            ...(!marks.some((m) => m.kind === "comment") ? ["add one comment with the key line(s) of the sample answer"] : []),
+          ]
+          if (problems.length) return `Error: a blank script: ${problems.join("; ")} (${BLANK_MARKS}). Fix with annotate, then call finish again.`
+        }
         const rejected = REJECTIONS.filter((r) => input.flags.includes(r))
         if (marks.some((m) => m.kind === "strike") && !rejected.length) {
-          return `Error: a strike is only for an answer rejected outright; add its flag (${REJECTIONS.join(", ")}) or use cross/underline instead.`
+          return `Error: a strike is only for an answer rejected outright; add its flag (${REJECTIONS.join(", ")}) or underline and circle what is wrong instead.`
         }
         for (const rejection of rejected) {
           const texts = rejectionComments(rejection, flow)
           const problems = [
             ...(input.marks !== 0 ? ["marks must be 0"] : []),
             ...(!marks.some((m) => m.kind === "strike") ? ["strike the answer through with a `strike` mark"] : []),
+            // The 0 goes in with the grade; the page carries only the strike and the comment.
+            ...(marks.some((m) => m.kind === "score") ? ["remove the score mark: a rejected answer gets no score on the page, its 0 is entered when the grade is submitted"] : []),
             ...(!marks.some((m) => m.kind === "comment" && texts.some((t) => sameComment(m.text ?? "", t)))
               ? [`add the comment ${texts.map((t) => `"${t}"`).join(" or ")}, word for word`]
               : []),
@@ -279,18 +313,24 @@ export function createSolver(input: {
           if (problems.length) return `Error: the "${rejection}" flag means: ${problems.join("; ")}. Fix and call finish again.`
         }
         const scores = pages.flatMap((p) => p.marks.filter((m) => m.kind === "score").map((m) => Number(m.text))).filter(Number.isFinite)
+        // Udvash's teachers write one total per answer, never a score per part.
+        if (scores.length > 1) {
+          return `Error: there are ${scores.length} score marks (${scores.join(", ")}); a script gets exactly one, the total for the whole answer. Remove the others (call annotate again for those pages) and put one score of ${input.marks} on the answer, then call finish again.`
+        }
         if (scores.length > 0) {
           const sum = +scores.reduce((a, b) => a + b, 0).toFixed(2)
           if (Math.abs(sum - input.marks) > 0.01) {
             return `Error: your score marks on the pages (${scores.join(" + ")} = ${sum}) do not match finish.marks (${input.marks}). Fix the score marks or total and call finish again.`
           }
         }
-        // Crowded comments are sent back once: a second attempt is accepted as the best the page allows.
-        const crowded = pages.map((p, i) => ({ n: i + 1, texts: p.crowded ?? [] })).filter((p) => p.texts.length)
-        if (crowded.length && !pushedBack) {
-          pushedBack = true
-          return `Error: ${crowded.map((p) => crowdedAdvice(p.n, p.texts)).join(" ")} Then call finish again.`
-        }
+        // The last gate: a comment that cannot be typeset never reaches the submitted page.
+        const broken = pages.flatMap((p, i) =>
+          p.marks.flatMap((m) => {
+            const problems = m.kind === "comment" && m.text ? commentProblems(m.text) : []
+            return problems.length ? [`page ${i + 1}: "${m.text}" (${problems.join("; ")})`] : []
+          }),
+        )
+        if (broken.length) return `Error: these comments cannot be written: ${broken.join(", ")}. Fix them with annotate, then call finish again.`
         input = { ...input, summary: plainDashes(input.summary) }
         result = flat().length && !input.flags.includes("upload-error") ? { ...input, flags: [...input.flags, "upload-error"] } : input
         // Let the tool call complete first, then the host may end the turn.
@@ -348,3 +388,20 @@ export function createSolver(input: {
     pages: () => pages.map((p, i) => ({ page: i + 1, rotation: p.rotation, marks: [...p.fixed, ...p.marks] })),
   }
 }
+
+/** Groups comments whose boxes mostly cover each other (at least half the smaller box): they are about the same writing. */
+function sameWriting(comments: Mark[]): Mark[][] {
+  const groups: Mark[][] = []
+  const area = (b: GridBox) => Math.max(0, b.x2 - b.x1) * Math.max(0, b.y2 - b.y1)
+  const same = (a: Mark, b: Mark) => overlapArea(a.box, [b.box]) >= 0.5 * Math.min(area(a.box), area(b.box))
+  for (const c of comments) {
+    const joined = groups.filter((g) => g.some((m) => same(m, c)))
+    const merged = [...joined.flat(), c]
+    for (const g of joined) groups.splice(groups.indexOf(g), 1)
+    groups.push(merged)
+  }
+  return groups
+}
+
+/** How a script with nothing written is marked; the same words as the solver's instructions. */
+const BLANK_MARKS = "a score of 00 and one comment with the key line(s) of the sample answer, no other marks"

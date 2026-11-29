@@ -68,7 +68,7 @@ export function ApprovalDialog(props: {
             <span className="font-medium">
               {approval.marks}/{approval.maxMarks}
             </span>{" "}
-            <span className="text-xs text-muted-foreground">Submitting to the portal is not enabled yet: Approve only records your decision.</span>
+            <span className="text-xs text-muted-foreground">Approve submits these marks and the annotated pages to the portal.</span>
           </p>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => decide("skip")}>
@@ -77,7 +77,7 @@ export function ApprovalDialog(props: {
             <Button variant="secondary" onClick={() => decide("resolve")}>
               Re-solve
             </Button>
-            <Button onClick={() => decide("approve")}>Approve</Button>
+            <Button onClick={() => decide("approve")}>Approve &amp; submit</Button>
           </div>
         </DialogFooter>
       </DialogContent>

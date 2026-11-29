@@ -6,6 +6,7 @@
  *
  * Output: runs/<run>/v3/snap-<on|off>_pgrid-<on|off>/{page-N.png, result.json, transcript.md}
  */
+import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -43,7 +44,7 @@ const platform: Platform = {
 
 async function solve(run: string, maxScore: number, variant: Variant, flow?: ScriptFlow) {
   const dir = join(RUNS, run)
-  const files = (await readdir(dir)).filter((f) => /^student-script-original-\d+\.png$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)![0]) - parseInt(b.match(/\d+/)![0]))
+  const files = (await readdir(dir)).filter((f) => /^student-script-original-\d+\.(png|jpe?g)$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)![0]) - parseInt(b.match(/\d+/)![0]))
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
@@ -110,6 +111,8 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
 const byScript = new Map<string, string>()
 for (const run of (await readdir(RUNS)).sort()) {
   if (args.only && !run.includes(args.only)) continue
+  // Other folders live in runs/ too (the driver eval's reports); a capture has metadata.json.
+  if (!existsSync(join(RUNS, run, "metadata.json"))) continue
   byScript.set(run.replace(/^[\d_-]+-exam-/, ""), run)
 }
 

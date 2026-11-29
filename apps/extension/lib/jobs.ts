@@ -26,6 +26,9 @@ export function setCommandDeadline(timeoutMs: number | undefined, now = Date.now
   deadline.at = timeoutMs ? now + timeoutMs : Number.POSITIVE_INFINITY
 }
 
+/** Keys of the jobs still running (a `submit:` one means a review is waiting for the teacher). */
+export const activeJobs = () => [...jobs.keys()]
+
 /** Stops every running job (the script they belong to was let go). Nobody is told. */
 export function cancelJobs() {
   for (const job of jobs.values()) {

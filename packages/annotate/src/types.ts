@@ -31,6 +31,8 @@ export interface Mark {
   box: GridBox
   /** Required for `comment` (a specific remark, in the answer's language) and `score` (a number such as 0.5). */
   text?: string
+  /** For `comment`: the next line of working, written on the blank paper below `box` from its left edge, where the student stopped. */
+  next?: boolean
 }
 
 /** The subset of the 2D canvas API the renderer uses, so browser and Node canvases both fit. */
@@ -42,6 +44,7 @@ export interface Ctx2D {
   moveTo(x: number, y: number): void
   lineTo(x: number, y: number): void
   quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void
+  bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void
   ellipse(x: number, y: number, rx: number, ry: number, rotation: number, start: number, end: number): void
   stroke(): void
   fill(): void

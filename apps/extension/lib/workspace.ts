@@ -1,12 +1,11 @@
-import { Bash, defineCommand } from "just-bash/browser"
+import { Bash } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
-import { gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, submitCommand } from "./commands"
+import { gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, statusCommand, submitCommand, useWorkspaceFs } from "./commands"
 import { driverBusy } from "./driver-inbox"
 import { setCommandDeadline } from "./jobs"
 
 const ROOT = "/tutomation"
-const PORTAL = "https://teacher.udvash-unmesh.com/"
 
 /** The driver's standing instructions; fx reads AGENTS.md from the workspace root. */
 const AGENTS_MD = `# Tutomation driver
@@ -22,75 +21,91 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 
 | command | does |
 |---|---|
-| \`status\` | which page the teacher's active tab is on |
+| \`status\` | what the portal tab shows and whether a script is running on the account (and if the tab's script is really the running one) |
 | \`navigate\` | numbered list of categories with pending scripts |
-| \`navigate <c>\` | numbered questions of category \`c\` |
+| \`navigate <c>\` | the pending questions of category \`c\`, by the exam's own labels (e.g. \`u2-q16\`), with version and pending count |
 | \`navigate <c> <q>\` | opens the next script of question \`q\` in the teacher's tab |
+| \`grade\` | grades the script open in the tab (the teacher's, or the one the portal opened after a submit): scrapes and solves it in one step |
 | \`grade <c> <q>\` | opens the next script of question \`q\`, scrapes it (reusing the cached reference), and grades it in one step |
-| \`scrape\` | saves the open script's question/sample answer and pages under \`/run/<id>/\` |
+| \`scrape\` | saves the open script's question/sample answer and pages under \`/run/<id>/\`; \`scrape --refresh-ref\` photographs the question and sample answer again (if the teacher says it was cut off or blank) |
 | \`solve\` | grades the scraped script with a separate solver; prints marks, confidence and a summary |
 | \`solve --note "<text>"\` | grades it again, taking the teacher's note into account |
-| \`submit\` | shows the teacher the review dialog in the portal tab and waits for Approve, Re-solve or Skip. **Submitting is a stub for now: Approve sends nothing to the portal.** |
+| \`submit\` | the teacher reviews the grade in the portal tab (Approve, Re-solve or Skip); approved marks are submitted to the portal. In yolo mode (the teacher's switch) confident grades are submitted without the review. |
 | \`log [n]\` | the last \`n\` review decisions |
-| \`release\` | abandons whatever script is running on the account (the portal's own switch) |
+| \`release\` | lets the running script go back to the queue (the page's own Exit) |
 | \`skip "<reason>"\` | abandons the open script and remembers it as skipped |
 
 
 
 ## Loop
 
-1. \`navigate\` → pick a category → \`navigate <c>\` → pick a question.
+0. If the tab already shows a script (the teacher says "check this one", or
+   \`status\` says a script is open), start with \`grade\` on it: do not go
+   looking in the lists.
+1. \`navigate\` → pick a category → \`navigate <c>\` → pick a question. A question
+   is its label as listed (\`u2-q16\`); when only one label has that number, the
+   number works too (the teacher's "question 16" is \`grade <c> 16\`). If both
+   versions are pending (\`u2-q16-en\`, \`u2-q16-bn\`), grade either.
 2. \`grade <c> <q>\` (opens, scrapes, and solves in one step). If it prints STOP, tell the teacher why and wait.
-3. \`submit\` and follow what it prints: after an approval, STOP (submitting is
-   not enabled yet); after "graded again", run the \`solve --note\` it gives; after
-   a skip, move on.
-4. Repeat \`grade <c> <q>\` while it has pending scripts.
+3. \`submit\` and follow what it prints:
+   - SUBMITTED: the portal saved it and has **already opened the next script of
+     the same question**, which now holds the account. If the teacher's request
+     is not done, \`grade\` it at once, without asking. If it is done, stop and
+     leave it open: the teacher carries on from it.
+   - "graded again": run the \`solve --note\` it gives. After \`solve --note\`,
+     always \`submit\` again, even if the marks did not change: the teacher decides.
+   - skipped: move on to the next script.
+4. Repeat while the teacher's request is not done.
+
+## Batches
+
+- "Grade 10 scripts" (or "check 10 in a row") means 10 SUBMITTED scripts;
+  skipped ones do not count. Count from \`submit\`'s output. Start from the
+  script open in the tab, if there is one. Otherwise, if the teacher names no
+  exam or question, take the first SAQ category and its question with the most
+  pending scripts, say which in one line, and start.
+- Between scripts there is nothing to ask: grade, \`submit\`, and when the
+  teacher approves, \`grade\` the script the portal opened next.
+- When a question runs out before the count is reached, go on with the next
+  pending question of the same category.
+- When the count is reached, stop and report how many were submitted and the
+  marks given. Leave the script the portal opened next as it is.
+- Report progress only at the end or when you have to stop, not after every script.
 
 ## Rules
 
 - Udvash allows one running script per account. Never try to get around it.
+  The script the portal opens after a submit stays open when you stop: the
+  teacher works from it. Never \`release\` on your own; only when the teacher
+  asks, or when they agree to abandon a script that blocks the one they want.
 - The teacher logs in. If the tab is on the login page, stop and ask them to.
 - Only SAQ categories are supported for now.
 - Never open a script while a different one is running; \`navigate\` refuses. Use
   \`release\` only when that script should really be abandoned.
 - If a script was skipped and the portal hands it back, move to another question.
 - You only see image paths, never images. Do not try to read the images.
-- Never try to send marks to the portal any other way than \`submit\`.
+- Never try to send marks to the portal any other way than \`submit\`, and never
+  submit a script twice. If \`submit\` says the portal did not confirm, stop.
+- Yolo mode is the teacher's switch in the side panel. You cannot turn it on or
+  off; never ask to.
+- \`submit\` sends nothing by itself: it opens the teacher's review in the
+  portal tab, and only their Approve sends the marks (or yolo mode). So after
+  every grade without a STOP, run \`submit\` at once, also when the teacher
+  only asked you to "check" or "grade" a script. Never ask in the chat whether
+  to submit: the review dialog is where the teacher decides.
+- You only drive. Never repeat, summarise or explain a grade or the solver's
+  reasoning: the teacher reads it all in the review. If they ask why a grade is
+  what it is, say the reasons are in the review, where Re-solve takes their
+  note. Keep your messages to what you did and what happens next.
 - \`solve\` and \`submit\` answer within 30 seconds. When grading or the
   teacher's review takes longer, they say the result will arrive as a
   \`[tutomation]\` message: end your turn then. That message comes from this
-  extension (not the teacher) with the outcome; continue the loop from it.
+  extension (not the teacher) with the outcome; continue the loop from it,
+  unless the teacher has asked for something else since: then do what they asked.
+- Every command checks the portal afresh. When one says a script is no longer
+  open or not running, believe it over anything earlier in the chat.
 - When anything is unexpected, stop, explain in one or two sentences, and wait.
 `
-
-interface ActiveTab {
-  url: string
-  title: string
-}
-
-async function activeTab(): Promise<ActiveTab | null> {
-  const [tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true })
-  return tab?.url ? { url: tab.url, title: tab.title ?? "" } : null
-}
-
-/** `status`: where the teacher's active tab is. */
-const statusCommand = defineCommand("status", async () => {
-  const tab = await activeTab()
-  // Not being on the portal is an answer, not a failure: report it with exit code 0.
-  if (!tab) return { stdout: "No active tab.\n", stderr: "", exitCode: 0 }
-  if (!tab.url.startsWith(PORTAL)) {
-    return { stdout: `The active tab is not the Udvash portal: ${tab.url}\n`, stderr: "", exitCode: 0 }
-  }
-  const path = new URL(tab.url).pathname
-  const page = /\/Account\/Login/i.test(path)
-    ? "login page (the teacher must log in)"
-    : /QuestionDisplay/i.test(path)
-      ? "an evaluation page (a script is open)"
-      : /Evaluation/i.test(path)
-        ? "an evaluation list page"
-        : "another portal page"
-  return { stdout: `Udvash portal, ${page}.\nTitle: ${tab.title}\nURL: ${tab.url}\n`, stderr: "", exitCode: 0 }
-})
 
 export function createWorkspace(): FxWorkspace {
   const bash = new Bash({
@@ -110,6 +125,8 @@ export function createWorkspace(): FxWorkspace {
       ...(localStorage.getItem("tutomation-selftest") ? [selftestCommand] : []),
     ],
   })
+  // Grading jobs outlive their command; they write through the workspace, not the command's context.
+  useWorkspaceFs(bash.fs)
   // For end-to-end tests: run a workspace command without the model, from the side panel's console.
   ;(globalThis as { tutomation?: unknown }).tutomation = {
     exec: (command: string, timeoutMs?: number) => {

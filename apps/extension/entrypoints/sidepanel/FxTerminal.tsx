@@ -5,13 +5,13 @@ import wasmUrl from "@fx/terminal.wasm?url"
 import { createFxTerminal, supportsJspi, xtermAdapter, type FxTerminal as FxRuntime } from "libfx/browser"
 import { useEffect, useRef, useState } from "react"
 
-import { codexFetch } from "@/lib/codex-bridge"
+import { codexFetch, DRIVER_MODEL as PINNED } from "@/lib/codex-bridge"
 import { attachDriver } from "@/lib/driver-inbox"
 import { terminalStorage } from "@/lib/terminal-storage"
 import { createWorkspace } from "@/lib/workspace"
 
-/** The driver: a cheap, fast model. The solver (a separate agent) uses a stronger one. */
-const DRIVER_MODEL = "openai/gpt-6-luna"
+/** What fx shows as the driver's model; the bridge runs every request on this one anyway. */
+const DRIVER_MODEL = `openai/${PINNED.id}`
 
 type Status = { kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string }
 

@@ -1,5 +1,6 @@
-import { baselines, blankSpot, inkIn, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap, type Path } from "./ink"
+import { baselines, blankSpot, inkIn, nextLineSpot, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap, type Path } from "./ink"
 import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type OvalStyle, type PenPoint, type ScoreLine, type Stroke } from "./pen"
+import { drawText, layoutText, plainLines, type TextLayout } from "./comment-text"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
 const RED = "rgb(214, 28, 28)"
@@ -24,6 +25,15 @@ export interface PlacedMark {
   textScale?: number
   /** The paper's colour, when the text has to cross writing or background: each letter is outlined in it so it stays readable. */
   outline?: string
+  /** A comment's text laid out, maths typeset. */
+  layout?: TextLayout
+  /**
+   * For a comment with no clean paper beside its writing: its number in the
+   * white space added below the page, where it is written. The same number
+   * is written at its writing (`marker`).
+   */
+  extended?: number
+  marker?: { text: string; box: Rect; scale: number; outline?: string }
 }
 
 export interface PlaceOptions {
@@ -77,15 +87,18 @@ const COMMENT_MAX_WIDTH = 0.4
 /** Breaks `text` at spaces into lines no wider than `max` pixels (a longer single word keeps its own line). */
 export function wrapText(ctx: Pick<Ctx2D, "measureText">, text: string, max: number): string[] {
   const lines: string[] = []
-  let line = ""
-  for (const word of text.split(/\s+/).filter(Boolean)) {
-    const next = line ? `${line} ${word}` : word
-    if (line && ctx.measureText(next).width > max) {
-      lines.push(line)
-      line = word
-    } else line = next
+  // The solver's own line breaks stay (one step of working per line); only a line too wide is wrapped.
+  for (const paragraph of text.split("\n")) {
+    let line = ""
+    for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+      const next = line ? `${line} ${word}` : word
+      if (line && ctx.measureText(next).width > max) {
+        lines.push(line)
+        line = word
+      } else line = next
+    }
+    if (line) lines.push(line)
   }
-  if (line) lines.push(line)
   return lines
 }
 
@@ -311,35 +324,82 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     taken.push({ x1: p.textBox.x1 - room, y1: p.textBox.y1 - room, x2: p.textBox.x2 + room, y2: p.textBox.y2 + room })
   }
   // A comment goes to blank paper next to its target, wrapped to whichever width fits best.
+  const extended: PlacedMark[] = []
   for (const p of placed.filter((p) => p.mark.kind === "comment")) {
     const text = textOf(p.mark)
-    let best: { lines: string[]; scale: number; box: Rect; cost: number } | null = null
+    let best: { layout: TextLayout; scale: number; box: Rect; cost: number } | null = null
     for (const scale of COMMENT_SCALES) {
       // The smaller size is tried only when the normal one found no clean paper.
       if (best && inkIn(ink, best.box) + offIn(ink, best.box) === 0) break
       ctx.font = fontFor(k * scale)
-      for (const share of COMMENT_WIDTHS) {
-        const lines = wrapText(ctx, text, width * share)
-        const spot = blankSpot(ink, p.box, measure(lines, k * scale), taken, gap)
+      // A line of working is never split: it wraps only when wider than nearly the whole page.
+      for (const share of p.mark.next ? [0.9] : COMMENT_WIDTHS) {
+        const layout = layoutText(ctx, text, fontSize(k * scale), width * share, width * 0.9)
+        const pad = textPad(k * scale)
+        const size = { w: layout.width + pad * 2, h: layout.height + pad * 2 }
+        const spot = (p.mark.next ? nextLineSpot : blankSpot)(ink, p.box, size, taken, gap)
         const cost = spot.cost + (scale < 1 ? SHRINK_COST : 0)
-        if (!best || cost < best.cost) best = { lines, scale, box: spot.box, cost }
+        if (!best || cost < best.cost) best = { layout, scale, box: spot.box, cost }
       }
     }
     ctx.font = fontFor(k)
-    p.lines = best!.lines
+    // No clean paper: on writing, on another mark, or off the page. It goes below the page instead.
+    if (overlapArea(best!.box, taken) > 0 || coverage(ink, best!.box) > CROWDED) {
+      extended.push(p)
+      continue
+    }
+    p.layout = best!.layout
+    p.lines = plainLines(best!.layout)
     p.textScale = best!.scale
     p.textBox = best!.box
     p.textInk = inkIn(ink, p.textBox)
     p.outline = outlineIf(p.textBox)
     taken.push(p.textBox)
   }
+  // White space added below the page, as a teacher extends the page in Udvash's editor: each comment
+  // there is numbered, and the number is written at its writing.
+  let y = height + gap
+  const left = Math.round(width * 0.03)
+  for (const [i, p] of extended.entries()) {
+    const label = `(${i + 1})`
+    const markerScale = 0.85
+    ctx.font = fontFor(k * markerScale)
+    const markerLayout = layoutText(ctx, label, fontSize(k * markerScale), width)
+    const mpad = textPad(k * markerScale)
+    const spot = blankSpot(ink, p.box, { w: markerLayout.width + mpad * 2, h: markerLayout.height + mpad * 2 }, taken, gap)
+    p.marker = { text: label, box: spot.box, scale: markerScale, outline: outlineIf(spot.box) }
+    taken.push(spot.box)
+    ctx.font = fontFor(k)
+    p.extended = i + 1
+    p.layout = layoutText(ctx, `${label} ${textOf(p.mark)}`, fontSize(k), width * 0.94, width * 0.9)
+    p.lines = plainLines(p.layout)
+    p.textScale = 1
+    const pad = textPad(k)
+    p.textBox = { x1: left, y1: y, x2: left + p.layout.width + pad * 2, y2: y + p.layout.height + pad * 2 }
+    p.textInk = 0
+    y = p.textBox.y2 + Math.round(gap / 2)
+  }
   ctx.restore()
   return placed
 }
 
-/** Draws placed marks in red pen on a canvas that already holds the upright page. */
-export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
-  const k = inkScale(ctx.canvas.width, ctx.canvas.height)
+/**
+ * How much white space to add below a page of `height` for the comments
+ * placed there (0 when every comment fits on the page). Its text boxes already
+ * sit below the page; this is how far they reach, with a margin.
+ */
+export function extensionOf(placed: readonly PlacedMark[], height: number) {
+  const bottom = Math.max(height, ...placed.filter((p) => p.extended && p.textBox).map((p) => p.textBox!.y2))
+  return bottom > height ? Math.ceil(bottom - height + 8) : 0
+}
+
+/**
+ * Draws placed marks in red pen on a canvas that already holds the upright
+ * page, and white space below it when the page was extended. `page` is the
+ * page's own size, before any extension: it sets how big the pen is.
+ */
+export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[], page: { width: number; height: number } = ctx.canvas) {
+  const k = inkScale(page.width, page.height)
   const pen = penWidth(k)
   ctx.save()
   ctx.fillStyle = RED
@@ -347,14 +407,23 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[]) {
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
   ctx.lineJoin = "round"
-  for (const { mark, strokes, textBox, lines, textScale = 1, outline } of placed) {
+  for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout, marker } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
     if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : 1.05))
+    if (marker) {
+      const kk = k * marker.scale
+      ctx.font = fontFor(kk)
+      drawText(ctx, layoutText(ctx, marker.text, fontSize(kk), Infinity), marker.box.x1 + textPad(kk), marker.box.y1 + textPad(kk), marker.outline)
+    }
     if (!textBox) continue
     const kk = k * textScale
     const pad = textPad(kk)
-    const step = lineHeight(kk)
     ctx.font = fontFor(kk)
+    if (layout) {
+      drawText(ctx, layout, textBox.x1 + pad, textBox.y1 + pad, outline)
+      continue
+    }
+    const step = lineHeight(kk)
     ;(lines ?? [textOf(mark)]).forEach((line, i) => {
       const x = textBox.x1 + pad
       const y = textBox.y1 + pad + step * (i + 0.5)

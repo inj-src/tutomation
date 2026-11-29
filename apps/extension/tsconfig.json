@@ -5,5 +5,5 @@
     "strict": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": [".wxt/wxt.d.ts", "entrypoints", "lib", "components", "env.d.ts", "wxt.config.ts"]
+  "include": [".wxt/wxt.d.ts", "entrypoints", "lib", "components", "env.d.ts", "wxt.config.ts", "dev"]
 }

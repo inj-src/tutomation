@@ -1,23 +1,28 @@
 import { defineCommand } from "just-bash/browser"
+import { REJECTIONS } from "@repo/annotate"
 
-import type { Category, Entry, Evaluation } from "./messages"
-import { ask, captureRegion, download, goTo, portalTab, PORTAL } from "./portal"
+import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
+import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating } from "./portal"
 import { activity } from "./activity"
-import { tellDriver } from "./driver-inbox"
-import { cancelJobs, outlast } from "./jobs"
+import { forgetDriverMessages, tellDriver } from "./driver-inbox"
+import { activeJobs, cancelJobs, outlast } from "./jobs"
 import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
+import { yoloMode } from "./settings"
+import { keepRun } from "./runs"
 import { solveScript, toBase64 } from "./solve"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
- * the last lists shown (so `navigate 2 3` means what the driver just saw), the
- * open script, and the scripts skipped this session.
+ * the last lists shown (so `navigate 2 u1-q3` means what the driver just saw),
+ * the open script, the scripts skipped and submitted this session.
  */
 interface OpenScript {
   evaluation: Evaluation
   /** Where `scrape` wrote its files, once it has run. */
   dir?: string
+  /** The tab it was opened in: its review and submit go there, even if the teacher has another portal tab in front. */
+  tabId: number
 }
 
 const state = {
@@ -25,8 +30,44 @@ const state = {
   entries: new Map<number, Entry[]>(),
   open: null as OpenScript | null,
   skipped: new Map<string, string>(),
+  /** Scripts the portal confirmed this session. */
+  submitted: 0,
+  /** Scripts already sent to the portal this session (confirmed or not): never sent twice. */
+  sent: new Set<string>(),
   /** Question + sample answer PNG cached by stable `evaluation.key`, so scripts 2..N skip scroll-capture. */
   references: new Map<string, Uint8Array>(),
+}
+
+/**
+ * A question key in the driver's words: the category number, exam and question
+ * as `navigate` lists them, so the driver can act on it. Looks in the lists
+ * shown this session first, then fetches them; the portal's own serial in the
+ * key is not the label the teacher sees, so it is never shown.
+ */
+async function nameOf(key: string, tabId: number) {
+  const find = () => {
+    for (const [index, entries] of state.entries) {
+      const ids = entryIds(entries)
+      const at = entries.findIndex((e) => sameQuestion(key, e.key))
+      const category = state.categories?.[index - 1]
+      if (at >= 0 && category) return `${category.examName}, question ${ids[at]} (\`grade ${index} ${ids[at]}\`)`
+    }
+    return null
+  }
+  try {
+    const known = find()
+    if (known) return known
+    const categories = state.categories ?? (await loadCategories(tabId))
+    for (const [i, category] of categories.entries()) {
+      if (category.flow !== "saq" || state.entries.has(i + 1)) continue
+      await entriesOf(tabId, i + 1, category)
+      const found = find()
+      if (found) return found
+    }
+  } catch {
+    // Naming is a courtesy: the plain key below still says which exam.
+  }
+  return describeKey(key)
 }
 
 /** The open script, for `solve` and `submit` later. */
@@ -36,11 +77,47 @@ type Result = { stdout: string; stderr: string; exitCode: number }
 const ok = (lines: string[]): Result => ({ stdout: `${lines.join("\n")}\n`, stderr: "", exitCode: 0 })
 const fail = (message: string, exitCode = 1): Result => ({ stdout: "", stderr: `${message}\n`, exitCode })
 
+/**
+ * What the portal says now, from the tab and the account's running check
+ * together. Commands act on this, not on what they remember: the teacher can
+ * act in the tab, and the portal hands out scripts on its own.
+ */
+export type PortalView =
+  | { kind: "login" }
+  | { kind: "idle"; url: string }
+  /** The tab shows a script that is not running on the account (let go, or already submitted). */
+  | { kind: "stale"; shown: Evaluation }
+  /** The tab shows the running script. */
+  | { kind: "open"; shown: Evaluation; running: Running }
+  /** A script is running, but the tab is not showing it. */
+  | { kind: "elsewhere"; running: Running; shown: Evaluation | null }
+
+export async function observePortal(tabId: number): Promise<PortalView> {
+  const page = await ask(tabId, { type: "page" })
+  if (page.kind === "login") return { kind: "login" }
+  const shown = page.kind === "evaluation" ? await ask(tabId, { type: "read-evaluation", includeReference: false }) : null
+  const running = await ask(tabId, { type: "running" })
+  if (!running) return shown ? { kind: "stale", shown } : { kind: "idle", url: page.url }
+  if (shown && sameScript(running, shown)) return { kind: "open", shown, running }
+  return { kind: "elsewhere", running, shown }
+}
+
+/** A review is waiting for the teacher: nothing else may be opened meanwhile. */
+const reviewWaiting = () => activeJobs().some((key) => key.startsWith("submit:"))
+
+/**
+ * The workspace's own file system. A command's `ctx.fs` refuses every call
+ * once that command has answered ("execution aborted"), and grading jobs write
+ * their results after that, so commands use this one.
+ */
+let workspaceFs: Fs | null = null
+export const useWorkspaceFs = (fs: Fs) => void (workspaceFs = fs)
+
 /** Every command fails the same way: a short message the driver can act on. */
 const guarded = (name: string, run: (args: string[], fs: Fs, signal?: AbortSignal) => Promise<Result>) =>
   defineCommand(name, async (args, ctx) => {
     try {
-      return await run(args, ctx.fs, ctx.signal)
+      return await run(args, workspaceFs ?? ctx.fs, ctx.signal)
     } catch (error) {
       return fail(error instanceof Error ? error.message : String(error))
     }
@@ -52,6 +129,8 @@ type Fs = {
   readFile(path: string): Promise<string>
   readFileBuffer(path: string): Promise<Uint8Array>
 }
+
+const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1)
 
 const pad = (value: string | number, width: number) => String(value).padStart(width)
 
@@ -69,11 +148,71 @@ async function loadCategories(tabId: number) {
   return state.categories
 }
 
-function pick<T>(list: readonly T[] | null | undefined, arg: string | undefined, what: string): T {
+function pickCategory(list: readonly Category[], arg: string | undefined) {
   const n = Number(arg)
-  const item = list?.[n - 1]
-  if (!Number.isInteger(n) || !item) throw new Error(`There is no ${what} ${arg}; run the listing again to see the numbers.`)
+  const item = list[n - 1]
+  if (!Number.isInteger(n) || !item) throw new Error(`There is no category ${arg}; run \`navigate\` to see the numbers.`)
   return item
+}
+
+const squash = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+const versionTag = (version: string) => (/bangla|bengali|বাংলা/i.test(version) ? "bn" : /english/i.test(version) ? "en" : squash(version).slice(0, 2) || "v")
+
+/**
+ * What the driver types for an entry: the exam's own label, lower-cased
+ * (`U2-Q16` is `u2-q16`), with `-en`/`-bn` when both versions are pending.
+ */
+function entryIds(entries: readonly Entry[]) {
+  const base = entries.map((e) => e.label.trim().toLowerCase().replace(/\s+/g, "") || "?")
+  return base.map((b, i) => (base.filter((x) => x === b).length > 1 ? `${b}-${versionTag(entries[i]!.version)}` : b))
+}
+
+/** The question number in a label: `U2-Q16` is 16. */
+const questionNumber = (label: string) => Number(label.match(/q\s*-?\s*(\d+)/i)?.[1] ?? label.match(/\d+/g)?.at(-1) ?? Number.NaN)
+
+/**
+ * Finds what the driver asked for: an id as listed (`u2-q16`, `U2Q16`,
+ * `u2-q16-bn`), or just the question number (`16`, `q16`) when only one
+ * entry has it.
+ */
+function matchEntry(entries: readonly Entry[], arg: string): { entry: Entry; id: string } | { ambiguous: string[] } | null {
+  const ids = entryIds(entries)
+  const want = squash(arg)
+  const found = (hits: Entry[]) => {
+    if (hits.length === 1) return { entry: hits[0]!, id: ids[entries.indexOf(hits[0]!)]! }
+    return hits.length ? { ambiguous: hits.map((h) => ids[entries.indexOf(h)]!) } : null
+  }
+  const number = want.match(/^(?:q|question)?(\d+)$/)?.[1]
+  return (
+    found(entries.filter((_e, i) => squash(ids[i]!) === want)) ??
+    // `u2-q16-en` still means that entry once the other version is no longer listed.
+    found(entries.filter((e) => squash(`${e.label}${versionTag(e.version)}`) === want)) ??
+    found(entries.filter((e) => squash(e.label) === want)) ??
+    (number ? found(entries.filter((e) => questionNumber(e.label) === Number(number))) : null)
+  )
+}
+
+/** The category's pending questions, fetched now if they were not listed yet. */
+async function entriesOf(tabId: number, categoryIndex: number, category: Category, refresh = false) {
+  let entries = refresh ? undefined : state.entries.get(categoryIndex)
+  if (!entries) {
+    entries = await ask(tabId, { type: "entries", href: category.href })
+    state.entries.set(categoryIndex, entries)
+  }
+  return entries
+}
+
+async function pickEntry(tabId: number, categoryIndex: number, category: Category, arg: string) {
+  // A stale list may miss a question or still show a finished one: look again before giving up.
+  const found = matchEntry(await entriesOf(tabId, categoryIndex, category), arg) ?? matchEntry(await entriesOf(tabId, categoryIndex, category, true), arg)
+  if (found && "entry" in found) return found
+  if (found) throw new Error(`Question ${arg} matches more than one pending entry: ${found.ambiguous.join(", ")}. Use one of these.`)
+  const ids = entryIds(state.entries.get(categoryIndex) ?? [])
+  throw new Error(
+    ids.length
+      ? `"${category.examName}" has no pending question ${arg}. Pending questions: ${ids.join(", ")}.`
+      : `"${category.examName}" has no pending questions.`,
+  )
 }
 
 export const navigateCommand = guarded("navigate", async (args) => {
@@ -92,51 +231,121 @@ export const navigateCommand = guarded("navigate", async (args) => {
   }
 
   const categoryIndex = Number(categoryArg)
-  const category = pick(state.categories ?? (await loadCategories(tab.id)), categoryArg, "category")
+  const category = pickCategory(state.categories ?? (await loadCategories(tab.id)), categoryArg)
   if (!entryArg) {
-    const entries = await ask(tab.id, { type: "entries", href: category.href })
-    state.entries.set(categoryIndex, entries)
+    const entries = await entriesOf(tab.id, categoryIndex, category, true)
     if (!entries.length) return ok([`No questions pending in "${category.examName}".`])
+    const ids = entryIds(entries)
+    const width = Math.max(8, ...ids.map((id) => id.length))
     return ok([
       `${category.examName} (${category.flow})`,
-      "#   pending  question  subject",
-      ...entries.map((e, i) => `${pad(i + 1, 2)}  ${pad(e.pending, 7)}  ${e.label.padEnd(8)}  ${e.subject}`),
+      `${"question".padEnd(width)}  version  pending  subject`,
+      ...entries.map((e, i) => `${ids[i]!.padEnd(width)}  ${e.version.padEnd(7)}  ${pad(e.pending, 7)}  ${e.subject}`),
       "",
-      `Next: \`navigate ${categoryIndex} <#>\` opens that question's next script.`,
+      category.flow === "saq"
+        ? `Next: \`grade ${categoryIndex} <question>\` opens, scrapes and grades that question's next script (e.g. \`grade ${categoryIndex} ${ids[0]}\`).`
+        : "This is not an SAQ category: grading it is not supported yet.",
     ])
   }
 
-  if (category.flow !== "saq") return fail("Only SAQ categories are supported so far; pick an SAQ category.")
-  const entry = pick(state.entries.get(categoryIndex), entryArg, "question")
-
-  // As the portal's own Start button does: never open over a different running script.
-  const running = await ask(tab.id, { type: "running" })
-  if (running && running.key !== entry.key) {
-    return fail(`Another script is running on this account (${running.key}). If it should be abandoned, run \`release\` first; otherwise finish it.`)
-  }
-
-  const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
-  await goTo(tab.id, url)
-  const page = await ask(tab.id, { type: "page" })
-  if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
-  if (page.kind !== "evaluation") return fail(`The portal did not open a script; the tab is at ${page.url}`)
-  const evaluation = await ask(tab.id, { type: "read-evaluation", includeReference: false })
-  if (evaluation.key !== entry.key) return fail(`The portal opened a different question (${evaluation.key}) than asked (${entry.key}).`)
-  state.open = { evaluation }
-  const skippedFor = state.skipped.get(evaluation.id)
+  const opened = await openNext(tab.id, categoryIndex, category, entryArg)
+  if ("result" in opened) return opened.result
+  const { evaluation, entry } = opened
   return ok([
-    `Opened script ${evaluation.id}: ${entry.label}, ${entry.subject}.`,
+    `Opened script ${evaluation.id}: question ${entry.label} (${entry.version}), ${entry.subject}.`,
     `Max marks ${evaluation.marksPerQuestion}; ${evaluation.imageUrls.length} page image(s); ${evaluation.totalPendingCount} pending for this question.`,
     ...(evaluation.redirectMsg ? [`Portal message: ${evaluation.redirectMsg}`] : []),
-    ...(skippedFor
-      ? [`This script was skipped earlier this session (${skippedFor}). Move on to another question instead of retrying it.`]
-      : ["Next: `scrape`."]),
+    "Next: `scrape`.",
   ])
 })
 
-async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false) {
+/**
+ * Opens the next script of a question, as the portal's Start button does: never
+ * over a different running script. A script skipped this session that the
+ * portal hands back is let go again at once, so it never blocks the account.
+ */
+async function openNext(tabId: number, categoryIndex: number, category: Category, entryArg: string): Promise<{ evaluation: Evaluation; entry: Entry } | { result: Result }> {
+  if (category.flow !== "saq") return { result: fail("Only SAQ categories are supported so far; pick an SAQ category.") }
+  if (reviewWaiting()) return { result: fail("A review is still waiting for the teacher in the portal tab. Wait for their decision before opening another script.") }
+  const { entry } = await pickEntry(tabId, categoryIndex, category, entryArg)
+
+  const blocked = async (running: Running, shown: Evaluation | null) => {
+    const where = shown && sameScript(running, shown) ? ` The tab shows it (script ${shown.id}): \`grade\` grades it.` : ""
+    return { result: fail(`Another script is running on this account: ${await nameOf(running.key, tabId)}.${where} Ask the teacher whether to finish it or \`release\` it.`) }
+  }
+  const before = await observePortal(tabId)
+  if (before.kind === "login") return { result: fail("The portal shows the login page. Ask the teacher to log in.") }
+  if ((before.kind === "open" || before.kind === "elsewhere") && !sameQuestion(before.running.key, entry.key)) return await blocked(before.running, before.shown)
+
+  const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
+  await goTo(tabId, url)
+  const page = await ask(tabId, { type: "page" })
+  if (page.kind === "login") return { result: fail("The portal shows the login page. Ask the teacher to log in.") }
+  if (page.kind !== "evaluation") {
+    // The running check cannot tell two questions of one exam apart: the portal refusing to open is how that shows.
+    const running = await ask(tabId, { type: "running" })
+    if (running) return blocked(running, null)
+    return { result: fail(`The portal did not open a script; the tab is at ${page.url}`) }
+  }
+  const evaluation = await ask(tabId, { type: "read-evaluation", includeReference: false })
+  if (evaluation.key !== entry.key) return { result: fail(`The portal opened a different question (${evaluation.key}) than asked (${entry.key}).`) }
+
+  const skippedFor = state.skipped.get(evaluation.id)
+  if (skippedFor) {
+    const released = await letGo(tabId)
+    forget()
+    return {
+      result: ok([
+        `The portal handed back script ${evaluation.id} of question ${entry.label}, which was skipped earlier this session (${skippedFor}).`,
+        released.released ? "It was let go again; nothing is running now." : `Letting it go failed: ${released.message}`,
+        "This question will keep handing it back: grade a different question.",
+      ]),
+    }
+  }
+  state.open = { evaluation, tabId }
+  return { evaluation, entry }
+}
+
+/**
+ * Lets the running script go back to the queue: with the page's own Exit
+ * button when the tab shows it, otherwise with the portal's "switch without
+ * completing" call. Either way it then checks that nothing is running.
+ */
+async function letGo(tabId: number, expectId?: string): Promise<{ released: boolean; message: string }> {
+  const page = await ask(tabId, { type: "page" })
+  if (page.kind === "evaluation") {
+    const shown = await ask(tabId, { type: "read-evaluation", includeReference: false })
+    // Letting go of one particular script (a skip): never let go of a different one in its place.
+    if (expectId && shown.id !== expectId) return { released: false, message: `The tab now shows script ${shown.id}, not ${expectId}; nothing was let go.` }
+    const running = await ask(tabId, { type: "running" })
+    if (running && sameScript(running, shown) && shown.flow === "saq") {
+      try {
+        await whileNavigating(tabId, () => ask(tabId, { type: "exit", scriptId: shown.id }))
+      } catch {
+        // Fall through to the portal's own switch call below.
+      }
+      if (!(await ask(tabId, { type: "running" }))) return { released: true, message: `Exited script ${shown.id}; it is back in the queue.` }
+    }
+  } else if (expectId) {
+    // The tab moved away: the running check cannot say which script is running, so letting go could free the wrong one.
+    const running = await ask(tabId, { type: "running" })
+    if (!running) return { released: true, message: "Nothing is running on the account." }
+    return { released: false, message: `The tab no longer shows script ${expectId}, and a script of ${await nameOf(running.key, tabId)} is running; nothing was let go, since it may be a different one. Ask the teacher.` }
+  }
+  const released = await ask(tabId, { type: "release" })
+  if (!released.released) return released
+  // The portal's call frees the account but leaves the tab on the script it showed, which now looks open
+  // and is not: take the tab back to the list so nothing grades that page.
+  if ((await ask(tabId, { type: "page" })).kind === "evaluation") await goTo(tabId, `${PORTAL}/Teacher/ScriptEvaluation/Index`).catch(() => {})
+  const again = await ask(tabId, { type: "running" })
+  if (again) return { released: false, message: `The portal said it let go, but a script of ${await nameOf(again.key, tabId)} is running again. Ask the teacher to check the portal.` }
+  return released
+}
+
+async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, expectId?: string) {
   // First read without showing the reference so we can check the per-question reference cache.
   const meta = await ask(tabId, { type: "read-evaluation", includeReference: false })
+  if (expectId && meta.id !== expectId) throw new Error(`The tab switched to script ${meta.id} while script ${expectId} was being opened. Run the command again.`)
   if (!meta.imageUrls.length) throw new Error("The open script has no student images.")
 
   let reference = refreshReference ? null : (state.references.get(meta.key) ?? null)
@@ -145,12 +354,16 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false) {
   const downloadsPromise = Promise.all(meta.imageUrls.map((url) => download(url)))
   if (!reference) {
     const withRef = await ask(tabId, { type: "read-evaluation", includeReference: true })
+    if (withRef.id !== meta.id) throw new Error(`The tab switched to script ${withRef.id} during the scrape. Run the command again.`)
     try {
       if (withRef.referenceRect) reference = await captureRegion(tabId, withRef.referenceRect)
     } finally {
       await ask(tabId, { type: "hide-reference" })
     }
     if (!reference) throw new Error("Could not find the question and sample answer on the page.")
+    // The photo takes a few seconds of scrolling: it is only kept if the page did not change under it.
+    const after = await ask(tabId, { type: "read-evaluation", includeReference: false })
+    if (after.id !== meta.id) throw new Error(`The tab switched to script ${after.id} during the scrape. Run the command again.`)
     state.references.set(meta.key, reference)
     referenceCached = false
   }
@@ -176,9 +389,69 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false) {
       2,
     ),
   )
-  state.open = { evaluation: meta, dir }
+  state.open = { evaluation: meta, dir, tabId }
   return { evaluation: meta, dir, pages, elapsed, referenceCached }
 }
+
+/**
+ * The script the tab shows must be the one running on the account. A page left
+ * over after a release or a refused submit still looks open, but marks sent from
+ * it are thrown away and the portal hands out a new script in its place.
+ */
+async function mustBeRunning(tabId: number) {
+  const view = await observePortal(tabId)
+  if (view.kind === "open") return view.shown
+  if (view.kind === "login") throw new Error("The portal shows the login page. Ask the teacher to log in.")
+  if (view.kind === "idle") throw new Error("No script is open in the Udvash tab. Use `grade <category #> <question>` to open one.")
+  if (state.open && state.open.evaluation.id === view.shown?.id) state.open = null
+  throw new Error(
+    view.kind === "elsewhere"
+      ? `${view.shown ? `The tab shows script ${view.shown.id}, but` : "The tab shows no script, and"} the account is running a script of ${await nameOf(view.running.key, tabId)}. Ask the teacher which to grade.`
+      : `The tab shows script ${view.shown.id}, but it is no longer running on the account (it was let go or already submitted), so it cannot be graded. Tell the teacher to open a script, or \`navigate\` to one.`,
+  )
+}
+
+/** `state.open` must still be what the tab shows and what the account runs; if not, it is forgotten and the command stops. */
+async function confirmOpen(open: OpenScript) {
+  const view = await observePortal(open.tabId)
+  if (view.kind === "open" && view.shown.id === open.evaluation.id) return
+  if (state.open === open) state.open = null
+  const now =
+    view.kind === "login"
+      ? "the portal shows the login page"
+      : view.kind === "idle"
+        ? "the tab shows no script"
+        : view.kind === "stale"
+          ? `the tab shows script ${view.shown.id}, which is not running on the account`
+          : view.kind === "elsewhere"
+            ? `a script of ${await nameOf(view.running.key, open.tabId)} is running${view.shown ? `, and the tab shows script ${view.shown.id}` : ""}`
+            : `the tab shows script ${view.shown.id}`
+  throw new Error(`Script ${open.evaluation.id} is no longer open: ${now}. Nothing was done. Tell the teacher.`)
+}
+
+/** Drops the open script and everything still running or queued for it. */
+function forget() {
+  cancelJobs()
+  forgetDriverMessages()
+  state.open = null
+}
+
+/** `status`: the portal as it is now, so the driver never works from an old picture of it. */
+export const statusCommand = guarded("status", async () => {
+  const tab = await portalTab()
+  const view = await observePortal(tab.id)
+  const line =
+    view.kind === "login"
+      ? "The portal shows the login page: the teacher must log in."
+      : view.kind === "idle"
+        ? `No script is open in the tab, and none is running on the account. Tab: ${view.url}`
+        : view.kind === "stale"
+          ? `The tab shows script ${view.shown.id}, but it is NOT running on the account (it was let go or already submitted): it cannot be graded.`
+          : view.kind === "open"
+            ? `Script ${view.shown.id} (${await nameOf(view.shown.key, tab.id)}) is open in the tab and running on the account: \`grade\` grades it.`
+            : `A script of ${await nameOf(view.running.key, tab.id)} is running on the account, but the tab ${view.shown ? `shows script ${view.shown.id}, a different one` : "is not showing it"}. Grading that question opens it again (the portal shows the running script); any other question is refused until it is finished or released.`
+  return ok([line, ...(reviewWaiting() ? ["A review is waiting for the teacher in the portal tab."] : [])])
+})
 
 export const scrapeCommand = guarded("scrape", async (args, fs) => {
   const tab = await portalTab()
@@ -187,7 +460,8 @@ export const scrapeCommand = guarded("scrape", async (args, fs) => {
   if (page.kind !== "evaluation") return fail("No script is open in the Udvash tab. Use `navigate` to open one.")
 
   const refresh = args.includes("--refresh-ref")
-  const { evaluation, dir, pages, elapsed, referenceCached } = await scrapeOpenTab(tab.id, fs, refresh)
+  const shown = await mustBeRunning(tab.id)
+  const { evaluation, dir, pages, elapsed, referenceCached } = await scrapeOpenTab(tab.id, fs, refresh, shown.id)
   return ok([
     `Script ${evaluation.id} (${evaluation.flow}), max marks ${evaluation.marksPerQuestion}, opened ${elapsed === null ? "at an unknown time" : `${elapsed}s ago`}.`,
     `Question and sample answer: ${dir}/reference.png${referenceCached ? " (cached)" : ""}`,
@@ -199,60 +473,54 @@ export const scrapeCommand = guarded("scrape", async (args, fs) => {
 /** Compound command: open the next script for `<category> <question>`, scrape (using cached reference), and start `solve` in one turn. */
 export const gradeCommand = guarded("grade", async (args, fs) => {
   const [categoryArg, entryArg] = args
-  if (!categoryArg || !entryArg) return fail("Usage: grade <category> <question>")
+  if (categoryArg && !entryArg) return fail("Usage: `grade` (the script open in the tab) or `grade <category #> <question>`")
   const tab = await portalTab()
-  const categoryIndex = Number(categoryArg)
-  const category = pick(state.categories ?? (await loadCategories(tab.id)), categoryArg, "category")
-  if (category.flow !== "saq") return fail("Only SAQ categories are supported so far; pick an SAQ category.")
-  const entry = pick(state.entries.get(categoryIndex), entryArg, "question")
-
-  const running = await ask(tab.id, { type: "running" })
-  if (running && running.key !== entry.key) {
-    return fail(`Another script is running on this account (${running.key}). If it should be abandoned, run \`release\` first; otherwise finish it.`)
+  let label: string
+  let expectId: string | undefined
+  if (!categoryArg) {
+    // The script the teacher (or the portal's Submit & Next) has open in the tab.
+    const page = await ask(tab.id, { type: "page" })
+    if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
+    if (page.kind !== "evaluation") return fail("No script is open in the Udvash tab. Use `grade <category #> <question>` to open one.")
+    if (reviewWaiting()) return fail("A review is still waiting for the teacher in the portal tab. Wait for their decision.")
+    const shown = await mustBeRunning(tab.id)
+    label = `the open script, ${await nameOf(shown.key, tab.id)}`
+    expectId = shown.id
+  } else {
+    const categoryIndex = Number(categoryArg)
+    const category = pickCategory(state.categories ?? (await loadCategories(tab.id)), categoryArg)
+    const opened = await openNext(tab.id, categoryIndex, category, entryArg!)
+    if ("result" in opened) return opened.result
+    label = `question ${opened.entry.label}`
+    expectId = opened.evaluation.id
   }
 
-  const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
-  await goTo(tab.id, url)
-  const page = await ask(tab.id, { type: "page" })
-  if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
-  if (page.kind !== "evaluation") return fail(`The portal did not open a script; the tab is at ${page.url}`)
-
-  const meta = await ask(tab.id, { type: "read-evaluation", includeReference: false })
-  if (meta.key !== entry.key) return fail(`The portal opened a different question (${meta.key}) than asked (${entry.key}).`)
-  state.open = { evaluation: meta }
-  const skippedFor = state.skipped.get(meta.id)
-  if (skippedFor) {
-    return ok([
-      `Opened script ${meta.id}: ${entry.label}, ${entry.subject}.`,
-      `This script was skipped earlier this session (${skippedFor}). Move on to another question instead of retrying it.`,
-    ])
-  }
-
-  const { evaluation, dir } = await scrapeOpenTab(tab.id, fs)
+  const { evaluation, dir } = await scrapeOpenTab(tab.id, fs, false, expectId)
   const max = evaluation.marksPerQuestion
-  if (await fs.exists(`${dir}/solution.json`)) {
-    const saved = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as { result: { marks: number; confidence: number; summary: string } }
-    return ok([`Already solved script ${evaluation.id}: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}. ${saved.result.summary}`, "Next: `submit`."])
-  }
+  const saved = await savedSolution(fs, dir)
+  if (saved) return ok([`Already solved script ${evaluation.id}: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}.`, NEXT_SUBMIT])
 
   return outlast(
     `solve:${evaluation.id}:`,
-    (signal) => runSolve({ open: { evaluation, dir }, note: undefined, fs, signal }),
+    (signal) => runSolve({ open: { evaluation, dir, tabId: tab.id }, note: undefined, fs, signal }),
     () =>
       ok([
-        `Opened & scraped script ${evaluation.id} (${entry.label}); grading is still running (${activity.current() ?? "starting"}).`,
+        `Opened & scraped script ${evaluation.id} (${label}); grading is still running (${activity.current() ?? "starting"}).`,
         "End your turn now. The result will arrive as a [tutomation] message; continue from it. Do not open another script meanwhile.",
       ]),
-    (outcome) => tellDriver(lateText(`Grading script ${evaluation.id}`, outcome)),
+    (outcome) => stillOpen(evaluation.id) && tellDriver(lateText(`Grading script ${evaluation.id}`, outcome)),
   )
 })
 
+/** A late grading result is only worth telling while its script is still the open one. */
+const stillOpen = (id: string) => state.open?.evaluation.id === id
+
 export const releaseCommand = guarded("release", async () => {
   const tab = await portalTab()
-  const result = await ask(tab.id, { type: "release" })
+  if (reviewWaiting()) return fail("A review is still waiting for the teacher in the portal tab; it must be decided (Skip lets the script go) before anything is released.")
+  const result = await letGo(tab.id)
   if (!result.released) return fail(result.message)
-  cancelJobs()
-  state.open = null
+  forget()
   return ok([result.message, "No script is running on this account now."])
 })
 
@@ -261,17 +529,55 @@ export const skipCommand = guarded("skip", async (args) => {
   if (!reason) return fail('Give a reason: skip "<why this script is not graded>"')
   const open = state.open
   if (!open) return fail("No script is open to skip.")
-  const tab = await portalTab()
-  const result = await ask(tab.id, { type: "release" })
+  if (reviewWaiting()) return fail("A review is still waiting for the teacher in the portal tab; they can Skip it there.")
+  const result = await letGo(open.tabId, open.evaluation.id)
   if (!result.released) return fail(result.message)
-  cancelJobs()
+  forget()
   state.skipped.set(open.evaluation.id, reason)
-  state.open = null
   return ok([`Skipped script ${open.evaluation.id}: ${reason}`, "If the portal hands it back, move on to another question."])
 })
 
+/**
+ * The script's kept solution, or null when there is none or it is stale: one solved under older rules
+ * must not be submitted as it is. A blank script once had nothing drawn on it (now 00 and a comment);
+ * a rejected answer once had 00 written on it (now only the strike and the comment).
+ */
+async function savedSolution(fs: Fs, dir: string) {
+  if (!(await fs.exists(`${dir}/solution.json`))) return null
+  const saved = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as { result: Grade; pages?: { marks: { kind: string }[] }[] }
+  const marks = saved.pages?.flatMap((p) => p.marks) ?? []
+  const flags = saved.result.flags ?? []
+  if (flags.includes("blank") && !marks.length) return null
+  if (REJECTIONS.some((r) => flags.includes(r)) && marks.some((m) => m.kind === "score")) return null
+  return saved
+}
+
 /** Below this the driver must stop and ask: the grade is a guess. */
 const MIN_CONFIDENCE = 0.6
+
+interface Grade {
+  marks: number
+  confidence: number
+  flags: string[]
+  summary: string
+}
+
+/** What makes a grade one the teacher must look at: yolo mode never submits these unseen. */
+const problemsOf = (result: Grade, max: number) => [
+  ...(result.marks < 0 || result.marks > max ? [`marks ${result.marks} are outside 0–${max}`] : []),
+  ...(result.confidence < MIN_CONFIDENCE ? [`confidence ${result.confidence} is below ${MIN_CONFIDENCE}`] : []),
+  ...(flagged(result).length ? [`flags: ${flagged(result).join(", ")}`] : []),
+]
+
+/**
+ * Flags the teacher must look at. A blank script or a rejected answer (wrong question, not handwritten,
+ * irrelevant) graded 0 is routine: the solver has already marked it the way Udvash's teachers do.
+ */
+const ROUTINE_AT_ZERO = new Set<string>(["blank", ...REJECTIONS])
+const flagged = (result: Grade) => result.flags.filter((f) => !(ROUTINE_AT_ZERO.has(f) && result.marks === 0))
+
+/** What follows a clean grade: the review, which the driver must not mistake for sending the marks. */
+const NEXT_SUBMIT = "Next: `submit`. It opens the teacher's review; nothing is sent unless they approve."
 
 const mimeOf = (path: string) => (path.endsWith(".png") ? "image/png" : "image/jpeg")
 
@@ -282,12 +588,11 @@ export const solveCommand = guarded("solve", async (args, fs) => {
   if (!open?.dir) return fail("Nothing to solve: open a script with `navigate`, then run `scrape`.")
   const dir = open.dir
   const max = open.evaluation.marksPerQuestion
+  await confirmOpen(open)
 
   // Solutions are kept per script: a reopened script is not graded twice unless the teacher asks.
-  if (!note && (await fs.exists(`${dir}/solution.json`))) {
-    const saved = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as { result: { marks: number; confidence: number; summary: string } }
-    return ok([`Already solved: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}. ${saved.result.summary}`, `Details: ${dir}/solution.json`])
-  }
+  const saved = note ? null : await savedSolution(fs, dir)
+  if (saved) return ok([`Already solved: ${saved.result.marks}/${max}, confidence ${saved.result.confidence}.`, NEXT_SUBMIT])
 
   return outlast(
     `solve:${open.evaluation.id}:${note ?? ""}`,
@@ -297,7 +602,7 @@ export const solveCommand = guarded("solve", async (args, fs) => {
         `Grading script ${open.evaluation.id} is still running (${activity.current() ?? "starting"}).`,
         "End your turn now. The result will arrive as a [tutomation] message; continue from it. Do not open another script meanwhile.",
       ]),
-    (outcome) => tellDriver(lateText(`Grading script ${open.evaluation.id}`, outcome)),
+    (outcome) => stillOpen(open.evaluation.id) && tellDriver(lateText(`Grading script ${open.evaluation.id}`, outcome)),
   )
 })
 
@@ -308,19 +613,13 @@ function lateText(what: string, outcome: { result: Result } | { error: unknown }
   return exitCode === 0 ? stdout : `${what} failed: ${stderr || stdout}`
 }
 
-async function runSolve({ open, note, fs, signal }: { open: Required<OpenScript>; note: string | undefined; fs: Fs; signal: AbortSignal }): Promise<Result> {
+async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: string }; note: string | undefined; fs: Fs; signal: AbortSignal }): Promise<Result> {
   const { dir } = open
   const max = open.evaluation.marksPerQuestion
   const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
-  const output = await solveScript({
-    scriptId: open.evaluation.id,
-    flow: open.evaluation.flow,
-    maxMarks: max,
-    reference: { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) },
-    pages: await Promise.all(script.pages.map(async (path) => ({ bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) }))),
-    note,
-    signal,
-  })
+  const reference = { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) }
+  const pages = await Promise.all(script.pages.map(async (path) => ({ path, bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) })))
+  const output = await solveScript({ scriptId: open.evaluation.id, flow: open.evaluation.flow, maxMarks: max, reference, pages, note, signal })
   const annotated: string[] = []
   for (const [i, bytes] of output.annotated.entries()) {
     const path = `${dir}/annotated-${i + 1}.jpg`
@@ -328,33 +627,56 @@ async function runSolve({ open, note, fs, signal }: { open: Required<OpenScript>
     annotated.push(path)
   }
   const { result } = output
-  await fs.writeFile(`${dir}/solution.json`, JSON.stringify({ result, note, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2))
+  const solution = JSON.stringify({ result, note, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2)
+  await fs.writeFile(`${dir}/solution.json`, solution)
+  // A copy outlives the side panel; the dev build also writes it to runs/ (dev/runs-server.ts).
+  void keepRun({
+    id: open.evaluation.id,
+    entry: open.evaluation.key,
+    flow: open.evaluation.flow,
+    maxMarks: max,
+    reference: { name: basename(script.reference), bytes: reference.bytes },
+    pages: pages.map((page) => ({ name: basename(page.path), bytes: page.bytes })),
+    outputs: [{ name: "solution.json", bytes: new TextEncoder().encode(solution) }, ...output.annotated.map((bytes, i) => ({ name: `annotated-${i + 1}.jpg`, bytes }))],
+  })
 
-  const problems = [
-    ...(result.marks < 0 || result.marks > max ? [`marks ${result.marks} are outside 0–${max}`] : []),
-    ...(result.confidence < MIN_CONFIDENCE ? [`confidence ${result.confidence} is below ${MIN_CONFIDENCE}`] : []),
-    ...(result.flags.length ? [`flags: ${result.flags.join(", ")}`] : []),
-  ]
+  const problems = problemsOf(result, max)
   return ok([
     `Solved script ${open.evaluation.id} in ${output.seconds}s: ${result.marks}/${max}, confidence ${result.confidence}.`,
-    result.summary,
+    // The solver's reasons are for the teacher's review, not the driver to retell; it sees them only when it has to stop.
+    ...(problems.length ? [result.summary] : []),
     `Annotated pages: ${annotated.join(", ")}`,
     ...(problems.length
       ? [`STOP: ${problems.join("; ")}. Tell the teacher in one or two sentences and wait; if the script is unusable, \`skip\` it.`]
-      : ["Next: `submit` (the teacher approves it in the portal tab)."]),
+      : [NEXT_SUBMIT]),
   ])
 }
 
 const dataUrl = (bytes: Uint8Array, mimeType: string) => `data:${mimeType};base64,${toBase64(bytes)}`
 
+interface Solution {
+  result: Grade
+  annotated: string[]
+  seconds: number
+  /** The teacher's note when this is a re-solve they asked for. */
+  note?: string
+}
+
+/** Exactly what the teacher reviews and what is then submitted: read once, so a later re-solve cannot change it. */
+interface Payload {
+  marks: number
+  pages: { bytes: Uint8Array; url: string }[]
+}
+
 /**
- * STUB: shows the teacher the review dialog and records the decision, but
- * never sends marks to the portal. Real submission is added deliberately
- * later, once the teacher has checked the dialog.
+ * Asks the teacher to review the grade in the portal tab (or, in yolo mode,
+ * approves a clean grade without asking), then submits approved marks.
  */
 export const submitCommand = guarded("submit", async (_args, fs) => {
   const open = state.open
-  if (!open?.dir || !(await fs.exists(`${open.dir}/solution.json`))) return fail("Nothing to submit: run `solve` on the open script first.")
+  if (!open?.dir || !(await savedSolution(fs, open.dir))) return fail("Nothing to submit: run `solve` on the open script first.")
+  if (state.sent.has(open.evaluation.id)) return fail(`Script ${open.evaluation.id} was already sent to the portal; it is never sent twice. Tell the teacher.`)
+  await confirmOpen(open)
   const dir = open.dir
   return outlast(
     `submit:${open.evaluation.id}`,
@@ -368,59 +690,158 @@ export const submitCommand = guarded("submit", async (_args, fs) => {
   )
 })
 
-async function runSubmit({ open, fs, signal }: { open: Required<OpenScript>; fs: Fs; signal: AbortSignal }): Promise<Result> {
+async function runSubmit({ open, fs, signal }: { open: OpenScript & { dir: string }; fs: Fs; signal: AbortSignal }): Promise<Result> {
   const { dir, evaluation } = open
-  const solution = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as {
-    result: { marks: number; confidence: number; flags: string[]; summary: string }
-    annotated: string[]
-    seconds: number
-  }
+  const solution = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution
   const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string }
+  const max = evaluation.marksPerQuestion
 
-  const decision = await requestApproval(
-    {
-      scriptId: evaluation.id,
-      label: evaluation.key,
-      maxMarks: evaluation.marksPerQuestion,
-      marks: solution.result.marks,
-      confidence: solution.result.confidence,
-      flags: solution.result.flags,
-      summary: solution.result.summary,
-      reference: dataUrl(await fs.readFileBuffer(script.reference), mimeOf(script.reference)),
-      pages: await Promise.all(solution.annotated.map(async (path) => dataUrl(await fs.readFileBuffer(path), "image/jpeg"))),
-    },
-    signal,
-  )
-  await appendLog({
+  if (solution.annotated.length !== evaluation.imageUrls.length) {
+    return ok([`STOP: script ${evaluation.id} has ${evaluation.imageUrls.length} page(s) but ${solution.annotated.length} annotated page(s). Tell the teacher; do not submit.`])
+  }
+  const payload: Payload = {
+    marks: solution.result.marks,
+    pages: await Promise.all(solution.annotated.map(async (path, i) => ({ bytes: await fs.readFileBuffer(path), url: evaluation.imageUrls[i]! }))),
+  }
+  // Yolo mode approves clean grades only, and never one the teacher sent back to be graded again.
+  const auto = (await yoloMode()) && problemsOf(solution.result, max).length === 0 && !solution.note
+  const decision: Decision = auto
+    ? { action: "approve" }
+    : await requestApproval(
+        {
+          scriptId: evaluation.id,
+          label: evaluation.key,
+          maxMarks: max,
+          marks: solution.result.marks,
+          confidence: solution.result.confidence,
+          flags: solution.result.flags,
+          summary: solution.result.summary,
+          reference: dataUrl(await fs.readFileBuffer(script.reference), mimeOf(script.reference)),
+          pages: payload.pages.map((page) => dataUrl(page.bytes, "image/jpeg")),
+        },
+        open.tabId,
+        signal,
+      )
+  const logged = {
     at: new Date().toISOString(),
     scriptId: evaluation.id,
     entry: evaluation.key,
-    maxMarks: evaluation.marksPerQuestion,
+    maxMarks: max,
     solverMarks: solution.result.marks,
     decision: decision.action,
     confidence: solution.result.confidence,
     flags: solution.result.flags,
     solveSeconds: solution.seconds,
-    stub: true,
-  })
-  if (decision.action === "approve") {
-    return ok([
-      `APPROVED by the teacher: ${solution.result.marks}/${evaluation.marksPerQuestion}.`,
-      "Submitting is not enabled yet: nothing was sent to the portal and the script is still open.",
-      "STOP here and tell the teacher. Do not try to submit any other way.",
-    ])
+    auto,
+    secondsOpen: secondsSince(evaluation.evaluationStartTime),
   }
+
+  if (decision.action === "approve") {
+    const { submitted, result } = await submitToPortal(open, payload, auto)
+    await appendLog({ ...logged, submitted })
+    return result
+  }
+  await appendLog({ ...logged, submitted: false })
   if (decision.action === "resolve") {
     return ok([
       "The teacher wants this script graded again.",
       'Next: ask the teacher what was wrong, wait for their answer, then run `solve --note "<what they said>"`.',
     ])
   }
-  const tab = await portalTab()
-  const released = await ask(tab.id, { type: "release" })
+  const released = await letGo(open.tabId, evaluation.id)
   state.skipped.set(evaluation.id, "skipped by the teacher")
-  state.open = null
-  return ok([`The teacher skipped script ${evaluation.id}.`, released.released ? "It was released; move on." : released.message])
+  if (state.open?.evaluation.id === evaluation.id) state.open = null
+  return ok([`The teacher skipped script ${evaluation.id}.`, released.released ? "It was let go; move on." : `STOP: ${released.message} Tell the teacher.`])
+}
+
+/** Width and height from a JPEG's frame header, or nothing if it has none. */
+function jpegSize(bytes: Uint8Array): { width: number; height: number } | Record<string, never> {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return {}
+  for (let i = 2; i + 8 < bytes.length; ) {
+    if (bytes[i] !== 0xff) return {}
+    const marker = bytes[i + 1]!
+    if (marker === 0xff) {
+      i++
+      continue
+    }
+    // Start-of-frame markers, except DHT, JPG and DAC which share the range.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { height: (bytes[i + 5]! << 8) | bytes[i + 6]!, width: (bytes[i + 7]! << 8) | bytes[i + 8]! }
+    }
+    i += 2 + ((bytes[i + 2]! << 8) | bytes[i + 3]!)
+  }
+  return {}
+}
+
+/**
+ * Sends approved marks and the annotated pages through the portal's own
+ * evaluation form ("Submit & Next") and reads the portal's answer. On success
+ * the portal has already opened the next script of the same question, which
+ * is then running on the account: the result says how to go on or let it go.
+ */
+async function submitToPortal(open: OpenScript & { dir: string }, payload: Payload, auto: boolean): Promise<{ submitted: boolean; result: Result }> {
+  const { evaluation } = open
+  const { marks } = payload
+  const max = evaluation.marksPerQuestion
+  const stop = (why: string) => ({ submitted: false, result: ok([`STOP: ${why} Tell the teacher in one or two sentences and wait.`]) })
+  const tab = { id: open.tabId }
+  // The review can take minutes: the script may have been let go, submitted elsewhere or replaced meanwhile.
+  try {
+    await confirmOpen(open)
+  } catch (error) {
+    return stop(`${error instanceof Error ? error.message : String(error)} Its marks were not submitted.`)
+  }
+
+  const pages = payload.pages.map(({ bytes, url }) => ({ dataUrl: dataUrl(bytes, "image/jpeg"), url, ...jpegSize(bytes) }))
+  let url: string
+  try {
+    // Once the page accepted the marks the form is on its way: from then on it counts as sent.
+    url = await whileNavigating(tab.id, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages }).then(() => void state.sent.add(evaluation.id)))
+  } catch (error) {
+    return stop(`submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
+  if (!/success/i.test(said)) {
+    // The portal may have put a different script in the tab (seen: "No running script found. Displaying new script.").
+    const view = await observePortal(tab.id)
+    const shown = view.kind === "open" ? view.shown : null
+    const moved = shown && shown.id !== evaluation.id
+    // Still the same script (and still locked): keep it, so `skip` can let it go.
+    state.open = moved ? { evaluation: shown, tabId: tab.id } : shown ? open : null
+    return stop(
+      `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}. Do not submit it again; the teacher should check it in the portal.` +
+        (moved ? ` The portal now shows script ${shown.id} instead, which holds the account; \`grade\` grades it if the teacher says to go on.` : ""),
+    )
+  }
+
+  state.submitted++
+  const lines = [`SUBMITTED script ${evaluation.id}: ${marks}/${max}${auto ? " (yolo mode, no review)" : ""}. The portal confirmed it. Submitted this session: ${state.submitted}.`]
+  const now = await ask(tab.id, { type: "page" })
+  const next = now.kind === "evaluation" ? await ask(tab.id, { type: "read-evaluation", includeReference: false }) : null
+  if (!next || next.id === evaluation.id) {
+    state.open = null
+    const running = await ask(tab.id, { type: "running" })
+    if (running) return { submitted: true, result: ok([...lines, `STOP: the tab shows no new script, but one of question ${running.key} is running on the account. Tell the teacher.`]) }
+    return { submitted: true, result: ok([...lines, "No script is open now: this question has nothing more pending.", "Next: another question, or stop."]) }
+  }
+  // "Submit & Next": the portal opened (and locked) the next script of this question.
+  state.open = { evaluation: next, tabId: tab.id }
+  if (state.skipped.has(next.id)) {
+    const released = await letGo(tab.id, next.id)
+    state.open = null
+    return {
+      submitted: true,
+      result: ok([...lines, `The portal opened script ${next.id} next, which was skipped earlier; ${released.released ? "it was let go again" : `letting it go failed: ${released.message}`}.`, "Next: grade a different question, or stop."]),
+    }
+  }
+  return {
+    submitted: true,
+    result: ok([
+      ...lines,
+      `The portal has already opened the next script of this question (${next.id}); it is running on the account now.`,
+      "Next: `grade` grades it. If the teacher's request is done, stop and leave it open for them (do not `release` it).",
+    ]),
+  }
 }
 
 export const logCommand = guarded("log", async (args) => {

@@ -15,8 +15,12 @@ export interface LogEntry {
   confidence: number
   flags: string[]
   solveSeconds: number
-  /** True while submit is a stub: approved marks were not sent to the portal. */
-  stub: boolean
+  /** The portal confirmed the marks were saved. Older entries (submit was a stub then) have `stub: true` instead. */
+  submitted: boolean
+  /** Approved by yolo mode, without the review dialog. */
+  auto: boolean
+  /** Seconds between the portal opening the script and the submit. */
+  secondsOpen?: number | null
 }
 
 export async function appendLog(entry: LogEntry) {

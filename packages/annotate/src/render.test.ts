@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 
-import { inkMap, overlapArea } from "./ink"
+import { inkIn, inkMap, nextLineSpot, overlapArea } from "./ink"
 import { bounds, OVALS, ovalStroke, SCORE_LINES, seeded, underlineStroke } from "./pen"
-import { formatMark, placeMarks } from "./render"
+import { extensionOf, formatMark, placeMarks } from "./render"
 import type { Ctx2D } from "./types"
 
 const mockCtx = (width: number, height: number): Ctx2D =>
@@ -14,6 +14,7 @@ const mockCtx = (width: number, height: number): Ctx2D =>
     moveTo() {},
     lineTo() {},
     quadraticCurveTo() {},
+    bezierCurveTo() {},
     ellipse() {},
     closePath() {},
     fill() {},
@@ -145,10 +146,15 @@ describe("comment on a crowded page", () => {
   }
   const comment = { kind: "comment" as const, text: "Show the radical chain steps here", box: { x1: 20, y1: 40, x2: 60, y2: 50 } }
 
-  it("shrinks and outlines the text in the paper's colour", () => {
-    const [p] = placeMarks(mockCtx(600, 240), crowded(600, 240), [comment], { snap: false })
-    expect(p!.textScale).toBeLessThan(1)
-    expect(p!.outline).toBe("rgb(255, 255, 255)")
+  it("writes it in white space added below the page, numbered at its writing", () => {
+    const second = { ...comment, text: "$t_1 t_2 = \\frac{2u^2 \\sin 2\\alpha}{g^2}$", box: { x1: 50, y1: 60, x2: 90, y2: 70 } }
+    const placed = placeMarks(mockCtx(600, 240), crowded(600, 240), [comment, second], { snap: false })
+    expect(placed.map((p) => p.extended)).toEqual([1, 2])
+    expect(placed.map((p) => p.marker?.text)).toEqual(["(1)", "(2)"])
+    for (const p of placed) expect(p.textBox!.y1).toBeGreaterThanOrEqual(240)
+    // One under the other, never on top of each other.
+    expect(overlapArea(placed[0]!.textBox!, [placed[1]!.textBox!])).toBe(0)
+    expect(extensionOf(placed, 240)).toBeGreaterThan(0)
   })
 
   it("leaves text on blank paper as it is", () => {
@@ -185,5 +191,36 @@ describe("long underline", () => {
       // The smooth curve through the key points can round a turn a touch wider than the points.
       for (const [, y] of stroke!) expect(Math.abs(y - 100)).toBeLessThanOrEqual(3.3)
     }
+  })
+})
+
+describe("next step", () => {
+  const page = (w: number, h: number, inkRow?: number) => {
+    const data = new Uint8ClampedArray(w * h * 4).fill(255)
+    if (inkRow !== undefined) for (let y = inkRow; y < inkRow + 3; y++) data.fill(0, y * w * 4, (y + 1) * w * 4)
+    return inkMap({ width: w, height: h, data })
+  }
+  const target = { x1: 100, y1: 10, x2: 400, y2: 60 }
+  const size = { w: 400, h: 100 }
+  const busy = [{ x1: 0, y1: 60, x2: 800, y2: 170 }]
+
+  it("goes further down a short page when the paper just below is taken", () => {
+    const { box } = nextLineSpot(page(800, 400), target, size, busy)
+    expect(overlapArea(box, busy)).toBe(0)
+    expect(box.y1).toBeGreaterThanOrEqual(170)
+  })
+
+  it("is not stopped by a ruled margin line running down the page", () => {
+    const data = new Uint8ClampedArray(800 * 400 * 4).fill(255)
+    for (let y = 0; y < 400; y++) data.fill(0, (y * 800 + 50) * 4, (y * 800 + 52) * 4)
+    const { box } = nextLineSpot(inkMap({ width: 800, height: 400, data }), target, size, busy)
+    expect(overlapArea(box, busy)).toBe(0)
+  })
+
+  it("never jumps past other writing to get there", () => {
+    const ink = page(800, 400, 280)
+    const { box } = nextLineSpot(ink, target, size, busy)
+    expect(box.y1).toBeLessThan(280)
+    expect(inkIn(ink, { x1: box.x1, y1: target.y2, x2: box.x2, y2: box.y1 })).toBe(0)
   })
 })

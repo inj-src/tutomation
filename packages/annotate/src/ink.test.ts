@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { baselines, blankSpot, type Path, inkMap, isSingleColour, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { baselines, blankSpot, type Path, inkMap, inkIn, isSingleColour, nextLineSpot, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -21,6 +21,21 @@ describe("text placement", () => {
   it("puts a comment right next to its target on blank paper", () => {
     const { box } = blankSpot(ink, target, size)
     expect(Math.abs((box.y1 + box.y2) / 2 - 110)).toBeLessThan(30)
+  })
+
+  it("writes the next line of working below the last line, from its left edge, even with a clean gap above", () => {
+    // Three lines of working with a wide gap between the first two, as on a real script.
+    const lines = page(400, 400, [
+      { x1: 40, y1: 40, x2: 360, y2: 60 },
+      { x1: 40, y1: 120, x2: 360, y2: 140 },
+      { x1: 40, y1: 160, x2: 360, y2: 180 },
+    ])
+    const last = { x1: 40, y1: 160, x2: 360, y2: 180 }
+    const { box } = nextLineSpot(lines, last, size)
+    expect(box.y1).toBeGreaterThanOrEqual(180)
+    expect(box.y1).toBeLessThan(220)
+    expect(Math.abs(box.x1 - 40)).toBeLessThan(40)
+    expect(inkIn(lines, box)).toBe(0)
   })
 
   it("never covers a red mark already placed there", () => {

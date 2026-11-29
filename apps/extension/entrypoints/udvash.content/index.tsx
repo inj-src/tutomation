@@ -19,12 +19,14 @@ import {
   type Reply,
   type Request,
   type Running,
+  type SubmitPage,
   type Viewport,
 } from "@/lib/messages"
 
 /**
  * Runs in the teacher's Udvash tab, with their session. Reads pages and makes
- * the portal's own same-origin calls for the side panel. Never submits marks.
+ * the portal's own same-origin calls for the side panel. Submits marks only
+ * when the side panel asks, after the teacher (or yolo mode) approved them.
  */
 export default defineContentScript({
   matches: ["https://teacher.udvash-unmesh.com/*"],
@@ -71,6 +73,12 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
       return null
     case "close-approval":
       renderApproval(null, false)
+      return null
+    case "submit":
+      await submitScript(message.scriptId, message.marks, message.pages)
+      return null
+    case "exit":
+      exitScript(message.scriptId)
       return null
   }
 }
@@ -157,7 +165,8 @@ async function entries(href: string): Promise<Entry[]> {
       pendingQuestion: button.getAttribute("data-pendingquestion") ?? "",
     }
     const cells = [...row.querySelectorAll("td")].map(text)
-    return [{ key: entryKey(params), subject: cells[3] ?? "", label: cells[5] ?? "", pending: Number(cells[6]) || 0, params }]
+    // Columns: Serial, Program, Course, [Code] Exam & Subject, Version, Question, Pending, Action.
+    return [{ key: entryKey(params), subject: cells[3] ?? "", version: cells[4] ?? "", label: cells[5] ?? "", pending: Number(cells[6]) || 0, params }]
   })
 }
 
@@ -173,16 +182,27 @@ async function running(): Promise<Running | null> {
   if (!reply.isSuccess) throw new Error(reply.messasge || "The running-script check failed.")
   const dto = reply.runningDto
   if (!dto) return null
+  // Seen live (2026-11-29): the top level has ExamId, SubjectId, UniqueSet, UniqueSetSerial (the question),
+  // Version and ExamsStudentMarksSaqId (or ...OnlineWrittenId); the course and student are only in the
+  // nested detail object of the flow that is running. Anything missing stays blank and `sameQuestion` skips it.
+  const detail = (dto.SaqExamEvaluationPendingDetailOnlinePortalDto ?? dto.OnlineWrittenExamEvaluationPendingDetailOnlinePortalDto ?? {}) as Record<string, unknown>
+  const part = (...names: string[]) =>
+    names.flatMap((n) => [dto[n], detail[n]]).find((v) => v !== null && v !== undefined && v !== "" && v !== 0) as string | number | undefined
+  const text = (v: string | number | undefined) => (v === undefined ? undefined : String(v))
+  // StudentScriptType is not the flow: a running SAQ script came back as 10 (the portal's list page treats 10 as a regular student's script).
+  const onlineWritten = Boolean(dto.ExamsStudentMarksOnlineWrittenId) || (!dto.ExamsStudentMarksSaqId && Boolean(dto.OnlineWrittenExamEvaluationPendingDetailOnlinePortalDto))
   return {
     key: entryKey({
-      examId: dto.ExamId as number,
-      courseId: dto.CourseId as number,
-      subjectId: dto.SubjectId as number,
-      uniqueSet: dto.UniqueSet as number,
-      uniqueSetQuestionSerial: dto.UniqueSetQuestionSerial as number,
-      questionVersion: dto.QuestionVersion as number,
+      examId: part("ExamId", "ExamsId"),
+      courseId: part("CourseId"),
+      subjectId: part("SubjectId"),
+      uniqueSet: part("UniqueSet"),
+      uniqueSetQuestionSerial: part("UniqueSetQuestionSerial", "UniqueSetSerial", "QuestionSerial"),
+      questionVersion: part("QuestionVersion", "Version"),
     }),
-    flow: dto.StudentScriptType === 10 ? "online-written" : "saq",
+    flow: onlineWritten ? "online-written" : "saq",
+    studentId: text(part("StudentId")),
+    scriptId: text(part(onlineWritten ? "ExamsStudentMarksOnlineWrittenId" : "ExamsStudentMarksSaqId")),
   }
 }
 
@@ -209,14 +229,84 @@ function hideReference() {
   shownReference = null
 }
 
+const S3_IMAGE = /^https:\/\/ums-public-(saq|online-written)\.s3-ap-southeast-1\.amazonaws\.com\//
+
+/** The script's page images, one element per distinct URL, in page order. */
+function pageElements() {
+  const seen = new Set<string>()
+  return [...document.querySelectorAll<HTMLElement>("[data-url]")].filter((el) => {
+    const url = el.dataset.url ?? ""
+    if (!S3_IMAGE.test(url) || seen.has(url)) return false
+    seen.add(url)
+    return true
+  })
+}
+
+function openForm(scriptId: string) {
+  const form = document.querySelector<HTMLFormElement>("#ExamSaqQuestionDisplayForm")
+  if (!form) throw new Error("This tab is not an open SAQ evaluation page.")
+  const id = (form.elements.namedItem("Id") as HTMLInputElement | null)?.value
+  if (id !== scriptId) throw new Error(`The tab shows script ${id}, not ${scriptId}.`)
+  return form
+}
+
+/**
+ * Does what the page's "Submit & Next" does once its checks pass: puts each
+ * annotated page into that page's `AnnotationImage` field (the field's class
+ * is the page's slider id), sets the marks, and submits the form natively.
+ * The page's own button cannot be used: it insists on an annotation drawn in
+ * its own editor. The form is submitted a moment after this answers, so the
+ * side panel gets the reply before the tab navigates away.
+ */
+async function submitScript(scriptId: string, marks: number, pages: SubmitPage[]) {
+  const form = openForm(scriptId)
+  const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | null
+  const max = Number(field("MarksPerQuestion")?.value)
+  if (!Number.isFinite(marks) || marks < 0 || !(marks <= max)) throw new Error(`Marks ${marks} are outside 0–${max}.`)
+  const elements = pageElements()
+  if (elements.length !== pages.length) throw new Error(`The script has ${elements.length} page(s) but ${pages.length} annotated page(s) were given.`)
+  // Each annotated page goes to the field of the image it was made from, whatever the page order.
+  const inputs = pages.map((page) => {
+    const el = elements.find((e) => e.dataset.url === page.url)
+    if (!el?.id) throw new Error("An annotated page does not match any of the script's images; the page may have changed.")
+    return form.querySelector<HTMLInputElement>(`input[name='AnnotationImage'].${CSS.escape(el.id)}`)
+  })
+  if (inputs.some((input) => !input) || new Set(inputs).size !== inputs.length) throw new Error("Could not find one field per page for the annotated images; the portal page may have changed.")
+  // The page keeps Submit disabled for its first seconds (EvaluationTime).
+  const button = document.querySelector<HTMLButtonElement>("#newSubmit")
+  for (let i = 0; button?.disabled && i < 20; i++) await sleep(500)
+  if (button?.disabled) throw new Error("The page's Submit button is still disabled.")
+  // The wait can take seconds: the tab must still hold this script.
+  if (openForm(scriptId) !== form) throw new Error("The page changed while waiting for its Submit button.")
+
+  pages.forEach((page, i) => (inputs[i]!.value = page.dataUrl))
+  // Only a one-page form has a single, unambiguous size field to correct (a turned page swaps them).
+  const [only] = pages
+  if (pages.length === 1 && only?.width && only.height) {
+    field("ImageWidth")!.value = String(only.width)
+    field("ImageHeight")!.value = String(only.height)
+  }
+  field("Marks")!.value = String(marks)
+  field("FormSubmitText")!.value = "Submit & Next"
+  for (const b of document.querySelectorAll<HTMLButtonElement>("#newSubmit, #questionEvaluationExitBtn")) b.disabled = true
+  // Native submit: the page's jQuery submit handler (which cancels) does not run.
+  setTimeout(() => HTMLFormElement.prototype.submit.call(form), 50)
+}
+
+/** The page's own Exit button: the script goes back to the queue and the account is free. */
+function exitScript(scriptId: string) {
+  openForm(scriptId)
+  const button = document.querySelector<HTMLButtonElement>("#questionEvaluationExitBtn")
+  if (!button) throw new Error("The page has no Exit button.")
+  setTimeout(() => button.click(), 50)
+}
+
 async function readEvaluation(includeReference = true): Promise<Evaluation> {
   const form = document.querySelector<HTMLFormElement>("#ExamSaqQuestionDisplayForm, #ExamOnlineWrittenQuestionDisplayForm")
   if (!form) throw new Error("This tab is not an open evaluation page.")
   const field = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | null)?.value ?? ""
   const flow: Flow = form.id === "ExamOnlineWrittenQuestionDisplayForm" ? "online-written" : "saq"
-  const imageUrls = [...new Set([...document.querySelectorAll<HTMLElement>("[data-url]")].map((el) => el.dataset.url ?? ""))].filter((url) =>
-    /^https:\/\/ums-public-(saq|online-written)\.s3-ap-southeast-1\.amazonaws\.com\//.test(url),
-  )
+  const imageUrls = pageElements().map((el) => el.dataset.url!)
   return {
     flow,
     key: entryKey({

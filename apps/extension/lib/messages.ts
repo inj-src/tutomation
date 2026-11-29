@@ -14,7 +14,10 @@ export interface Category {
 /** One question of a category; `key` is the stable identity (without `pendingQuestion`). */
 export interface Entry {
   key: string
+  /** The exam's own question label, e.g. `U2-Q16`. */
   label: string
+  /** The script language: `English` or `Bangla`. The same label can be listed once per version. */
+  version: string
   subject: string
   pending: number
   params: Record<string, string>
@@ -23,6 +26,10 @@ export interface Entry {
 export interface Running {
   key: string
   flow: Flow
+  /** The running script's student, when the portal says: with the key it names one script (a student has one per question). */
+  studentId?: string
+  /** The running script's marks-row id (`ExamsStudentMarksSaqId`), for messages. */
+  scriptId?: string
 }
 
 export interface Rect {
@@ -71,9 +78,20 @@ export interface Approval {
   pages: string[]
 }
 
+/** One annotated page for `submit`, in the order of the script's page images. */
+export interface SubmitPage {
+  /** `data:image/jpeg;base64,…`, as the portal's own editor exports it. */
+  dataUrl: string
+  /** The student image this page was made from: it picks the page's field. */
+  url: string
+  /** Pixel size, when known; the portal pre-fills the original size. */
+  width?: number
+  height?: number
+}
+
 export type DecisionAction = "approve" | "resolve" | "skip"
 
-/** Dev-mode review only: in production the driver submits without asking. */
+/** The teacher's decision in the review dialog (yolo mode decides "approve" without asking). */
 export interface Decision {
   action: DecisionAction
 }
@@ -97,6 +115,10 @@ export type Request =
   | { type: "scroll-to"; y: number }
   | { type: "show-approval"; approval: Approval }
   | { type: "close-approval" }
+  /** Fills the open script's marks and annotated pages and submits it ("Submit & Next"). The tab then navigates. */
+  | { type: "submit"; scriptId: string; marks: number; pages: SubmitPage[] }
+  /** Presses the page's own Exit button for the open script. The tab then navigates. */
+  | { type: "exit"; scriptId: string }
 
 export interface Replies {
   page: { kind: PageKind; url: string }
@@ -110,6 +132,8 @@ export interface Replies {
   "scroll-to": Viewport
   "show-approval": null
   "close-approval": null
+  submit: null
+  exit: null
 }
 
 export type Reply<T extends Request["type"]> = { ok: true; value: Replies[T] } | { ok: false; error: string }
@@ -117,3 +141,31 @@ export type Reply<T extends Request["type"]> = { ok: true; value: Replies[T] } |
 /** Stable identity of a question entry; `pendingQuestion` changes as scripts are graded. */
 export const entryKey = (p: Record<string, string | number | undefined>) =>
   [p.examId, p.courseId, p.subjectId, p.uniqueSet, p.uniqueSetQuestionSerial, p.questionVersion].join("~")
+
+/**
+ * Whether two entry keys can name the same question. Only the parts both keys
+ * have are compared (the exam must be among them), so a key the portal gave
+ * only in part still matches; a full key matches only itself.
+ */
+export function sameQuestion(a: string, b: string) {
+  const x = a.split("~")
+  const y = b.split("~")
+  if (!x[0] || x[0] !== y[0]) return false
+  return x.every((part, i) => !part || !y[i] || part === y[i])
+}
+
+/**
+ * A key in words when nothing better is known: just the exam. The question
+ * serial in the key is the portal's own numbering, not the label the teacher
+ * sees (`U1-Q3` can be serial 2), so it is left out.
+ */
+export function describeKey(key: string) {
+  const exam = key.split("~")[0]
+  return exam ? `exam ${exam}` : key
+}
+
+/** Whether the running script is the one the tab shows: the same question and, when both say, the same student. */
+export function sameScript(running: Running, shown: { key: string; studentId: string }) {
+  if (!sameQuestion(running.key, shown.key)) return false
+  return !running.studentId || !shown.studentId || running.studentId === shown.studentId
+}

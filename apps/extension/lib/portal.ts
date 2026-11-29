@@ -42,6 +42,30 @@ export function goTo(tabId: number, url: string, timeoutMs = 30_000) {
   })
 }
 
+/**
+ * Runs `start` (which makes the page navigate, e.g. a form submit) and waits
+ * until the tab has started loading a new page and finished it.
+ */
+export function whileNavigating(tabId: number, start: () => Promise<unknown>, timeoutMs = 60_000) {
+  return new Promise<string>((resolve, reject) => {
+    let loading = false
+    const done = (error?: Error, url = "") => {
+      clearTimeout(timer)
+      browser.tabs.onUpdated.removeListener(listener)
+      if (error) reject(error)
+      else resolve(url)
+    }
+    const timer = setTimeout(() => done(new Error(`The portal did not answer within ${timeoutMs / 1000}s.`)), timeoutMs)
+    const listener = (id: number, change: { status?: string }, tab: { url?: string }) => {
+      if (id !== tabId) return
+      if (change.status === "loading") loading = true
+      else if (change.status === "complete" && loading) done(undefined, tab.url ?? "")
+    }
+    browser.tabs.onUpdated.addListener(listener)
+    start().catch((error: unknown) => done(error instanceof Error ? error : new Error(String(error))))
+  })
+}
+
 /** Chrome allows about two `captureVisibleTab` calls per second. */
 const CAPTURE_GAP_MS = 600
 

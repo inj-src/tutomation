@@ -14,6 +14,7 @@ function mockPlatform(fill: number | ((y: number) => number) = 255): { platform:
       moveTo() {},
       lineTo() {},
       quadraticCurveTo() {},
+      bezierCurveTo() {},
       ellipse() {},
       closePath() {},
       fill() {},
@@ -90,7 +91,7 @@ describe("createSolver", () => {
     expect(String(noMarks)).toContain("Error: no marks")
     expect(solver.result()).toBeNull()
 
-    // Score marks sum to 2.5 but finish.marks is 2
+    // Two scores (one per part): a script gets exactly one total
     await annotate.execute({
       page: 1,
       marks: [
@@ -98,6 +99,12 @@ describe("createSolver", () => {
         { kind: "score", box: { x1: 10, y1: 60, x2: 50, y2: 90 }, text: "1" },
       ],
     } as never)
+    const perPart = await finish.execute({ marks: 2.5, summary: "ok", confidence: 0.9, flags: [] } as never)
+    expect(String(perPart)).toContain("a script gets exactly one")
+    expect(solver.result()).toBeNull()
+
+    // One score of 2.5 but finish.marks is 2
+    await annotate.execute({ page: 1, marks: [{ kind: "score", box: { x1: 10, y1: 10, x2: 50, y2: 90 }, text: "2.5" }] } as never)
     const mismatch = await finish.execute({ marks: 2, summary: "ok", confidence: 0.9, flags: [] } as never)
     expect(String(mismatch)).toContain("do not match finish.marks")
     expect(solver.result()).toBeNull()
@@ -113,6 +120,21 @@ describe("createSolver", () => {
     expect(solver.result()?.marks).toBe(2.5)
   })
 
+  it("sends a total off the half-mark grid back once, and takes it when the solver repeats it", async () => {
+    const { platform } = mockPlatform()
+    const solver = createSolver({ platform, pages: [{ width: 400, height: 600 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const finish = (marks: number) => solver.tools.find((t) => t.name === "finish")!.execute({ marks, summary: "ok", confidence: 0.9, flags: [] } as never)
+    await annotate.execute({ page: 1, marks: [{ kind: "score", box: { x1: 10, y1: 10, x2: 50, y2: 90 }, text: "1.25" }] } as never)
+
+    expect(String(await finish(1.25))).toContain("not a multiple of 0.5")
+    expect(solver.result()).toBeNull()
+    // The distribution really gives a quarter mark: the same total again is accepted.
+    expect(await finish(1.25)).toBe("Recorded.")
+    expect(solver.result()?.marks).toBe(1.25)
+  })
+
   describe("rejected answers", () => {
     const setup = async (flow?: "saq" | "online-written") => {
       const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
@@ -125,20 +147,27 @@ describe("createSolver", () => {
     const whole = { x1: 5, y1: 5, x2: 95, y2: 95 }
     const score0 = { kind: "score", box: whole, text: "0" }
 
-    it("needs a strike, 00 and the exact comment for the script's flow", async () => {
+    it("needs a strike and the exact comment for the script's flow, and no score on the page", async () => {
       const { solver, annotate, finish } = await setup("online-written")
       await annotate([score0, { kind: "comment", box: whole, text: "প্রশ্নের ক্রমানুসারে উত্তর করবে" }])
       const wrong = String(await finish(0, ["wrong-question"]))
       expect(wrong).toContain("strike")
       expect(wrong).toContain("প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে")
-      await annotate([score0, { kind: "strike", box: whole }, { kind: "comment", box: whole, text: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে।" }])
+      expect(wrong).toContain("remove the score mark")
+      await annotate([{ kind: "strike", box: whole }, { kind: "comment", box: whole, text: "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে।" }])
       expect(await finish(0, ["wrong-question"])).toBe("Recorded.")
       expect(solver.result()?.flags).toEqual(["wrong-question"])
     })
 
+    it("takes the English comment for a wrong question on an English-version paper script", async () => {
+      const { annotate, finish } = await setup("saq")
+      await annotate([{ kind: "strike", box: whole }, { kind: "comment", box: whole, text: "Answer according to the question order." }])
+      expect(await finish(0, ["wrong-question"])).toBe("Recorded.")
+    })
+
     it("accepts either version's comment for a typed answer", async () => {
       const { annotate, finish } = await setup("saq")
-      await annotate([score0, { kind: "strike", box: whole }, { kind: "comment", box: whole, text: "The answers should be handwritten." }])
+      await annotate([{ kind: "strike", box: whole }, { kind: "comment", box: whole, text: "The answers should be handwritten." }])
       expect(await finish(0, ["not-handwritten"])).toBe("Recorded.")
     })
 
@@ -163,7 +192,7 @@ describe("createSolver", () => {
     expect(marks.map((m) => m.text)).toEqual(["Please Contact with-01313368707/01713236955", "0"])
   })
 
-  it("sends comments written over the writing back once before finishing", async () => {
+  it("writes a comment with no blank paper beside its writing in white space added below the page", async () => {
     // Writing edge to edge: a dark line every 8 px.
     const { platform } = mockPlatform((y) => (y % 8 === 0 ? 0 : 255))
     const solver = createSolver({ platform, pages: [{ width: 600, height: 240 }] })
@@ -172,13 +201,59 @@ describe("createSolver", () => {
     const finish = solver.tools.find((t) => t.name === "finish")!
     const marks = [
       { kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 90 }, text: "1" },
-      { kind: "comment", box: { x1: 20, y1: 40, x2: 60, y2: 50 }, text: "Show the radical chain steps here" },
+      { kind: "comment", box: { x1: 20, y1: 40, x2: 60, y2: 50 }, text: "$R = \\frac{1}{2} g t_1 t_2$" },
     ]
-    const placed = await annotate.execute({ page: 1, marks } as never)
-    expect(placed).toMatchObject({ text: expect.stringContaining("no blank paper") })
-    const input = { marks: 1, summary: "s", confidence: 0.9, flags: [] }
-    expect(await finish.execute(input as never)).toMatch(/^Error: Page 1 has no blank paper/)
-    expect(await finish.execute(input as never)).toBe("Recorded.")
+    expect(String(await annotate.execute({ page: 1, marks } as never))).toContain("white space added below the page")
+    const [page] = solver.rendered()
+    expect(page!.canvas.height).toBeGreaterThan(240)
+    expect(page!.placed.find((p) => p.mark.kind === "comment")).toMatchObject({ extended: 1, marker: { text: "(1)" } })
+    expect(await finish.execute({ marks: 1, summary: "s", confidence: 0.9, flags: [] } as never)).toBe("Recorded.")
+  })
+
+  it("sends back a comment that solves the question for the student", async () => {
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const score = { kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 90 }, text: "0" }
+    const last = { x1: 13, y1: 3, x2: 52, y2: 17 }
+    // What the solver wrote on a nearly blank answer (2026-11-29): the whole derivation.
+    const solved = "$\\beta=90^\\circ-\\alpha$, $t_1=\\frac{2u\\sin\\alpha}{g}$\n$t_2=\\frac{2u\\cos\\alpha}{g}$\n$t_1t_2=\\frac{4u^2\\sin\\alpha\\cos\\alpha}{g^2}=\\frac{2R}{g}$\n$R=\\frac12gt_1t_2$"
+    const reply = String(await annotate.execute({ page: 1, marks: [score, { kind: "comment", box: last, next: true, text: solved }] } as never))
+    expect(reply).toMatch(/^Error: nothing was placed on page 1/)
+    expect(reply).toContain("Do not solve the question")
+    // The same solution split over several comments on the same writing.
+    const split = solved.split("\n").map((text) => ({ kind: "comment", box: last, text }))
+    expect(String(await annotate.execute({ page: 1, marks: [score, ...split] } as never))).toContain("counting comments on the same writing as one")
+    // The next step and the result is fine.
+    const hint = "$t_1 t_2 = \\frac{4u^2 \\sin\\alpha \\cos\\alpha}{g^2}$\n$R = \\frac{1}{2} g t_1 t_2$"
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "comment", box: last, next: true, text: hint }] } as never))).toMatch(/^Page 1/)
+  })
+
+  it("marks a blank script with 00 and a line of the sample answer", async () => {
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const finish = (marks: number) => solver.tools.find((t) => t.name === "finish")!.execute({ marks, summary: "s", confidence: 0.95, flags: ["blank"] } as never)
+    // Nothing on the page is no longer enough.
+    expect(String(await finish(0))).toContain("a blank script still gets marked")
+    const top = { x1: 5, y1: 3, x2: 60, y2: 15 }
+    await annotate.execute({ page: 1, marks: [{ kind: "score", box: top, text: "0" }] } as never)
+    expect(String(await finish(0))).toContain("add one comment")
+    await annotate.execute({ page: 1, marks: [{ kind: "score", box: top, text: "0" }, { kind: "comment", box: top, next: true, text: "$R = \\frac{1}{2} g t_1 t_2$" }] } as never)
+    expect(await finish(0)).toBe("Recorded.")
+  })
+
+  it("never lets a comment that cannot be typeset through", async () => {
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const marks = [
+      { kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 90 }, text: "1" },
+      { kind: "comment", box: { x1: 20, y1: 40, x2: 60, y2: 50 }, text: "$\\frac{1$" },
+    ]
+    const reply = String(await annotate.execute({ page: 1, marks } as never))
+    expect(reply).toMatch(/^Error: nothing was placed on page 1/)
+    expect(reply).toContain("does not typeset")
   })
 })
 

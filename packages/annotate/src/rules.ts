@@ -10,9 +10,9 @@ export type ScriptFlow = "saq" | "online-written"
 /** Why a whole answer is struck through and given 00; also the `finish` flag that says so. */
 export type Rejection = "wrong-question" | "not-handwritten" | "irrelevant"
 
-/** The comment for each rejection. `wrong-question` depends on how the script was sent; the others on the script's version (Bangla or English). */
+/** The comment for each rejection. `wrong-question` depends on how the script was sent (and an in-branch one on its version); the others on the script's version (Bangla or English). */
 export const REJECTION_COMMENTS = {
-  "wrong-question": { saq: "প্রশ্নের ক্রমানুসারে উত্তর করবে", "online-written": "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে" },
+  "wrong-question": { saq: "প্রশ্নের ক্রমানুসারে উত্তর করবে", "saq-english": "Answer according to the question order.", "online-written": "প্রশ্ন অনুযায়ী উত্তরপত্র আপলোড করবে" },
   "not-handwritten": { bangla: "প্রশ্নের লিখিত উত্তরপত্র আপলোড করবে", english: "The answers should be handwritten." },
   irrelevant: { bangla: "অপ্রাসঙ্গিক", english: "Irrelevant" },
 } as const
@@ -27,11 +27,12 @@ export const FLAGS = ["blank", "unreadable", ...REJECTIONS, "upload-error", "par
 /** The comments `finish` accepts for a rejection: one fixed text, or either version's when the flow is unknown. */
 export function rejectionComments(rejection: Rejection, flow?: ScriptFlow): string[] {
   const texts: Record<string, string> = REJECTION_COMMENTS[rejection]
-  return rejection === "wrong-question" && flow ? [texts[flow]!] : Object.values(texts)
+  if (rejection !== "wrong-question" || !flow) return Object.values(texts)
+  return flow === "saq" ? [texts.saq!, texts["saq-english"]!] : [texts[flow]!]
 }
 
 /** Dashes the solver must not use (em, en, horizontal bar): each becomes a plain hyphen. */
-export const plainDashes = (text: string) => text.replace(/\s*[\u2014\u2013\u2015]\s*/gu, " - ")
+export const plainDashes = (text: string) => text.replace(/\s*[\u2014\u2013\u2015]\s*/gu, " - ").replace(/\u2212/gu, "-")
 
 /** Compares comments ignoring surrounding space and a closing full stop (। or .). */
 export const sameComment = (a: string, b: string) => {

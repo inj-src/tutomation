@@ -206,7 +206,7 @@ describe("createSolver", () => {
     expect(String(await annotate.execute({ page: 1, marks } as never))).toContain("white space added below the page")
     const [page] = solver.rendered()
     expect(page!.canvas.height).toBeGreaterThan(240)
-    expect(page!.placed.find((p) => p.mark.kind === "comment")).toMatchObject({ extended: 1, marker: { text: "(1)" } })
+    expect(page!.placed.find((p) => p.mark.kind === "comment")).toMatchObject({ extended: 1 })
     expect(await finish.execute({ marks: 1, summary: "s", confidence: 0.9, flags: [] } as never)).toBe("Recorded.")
   })
 
@@ -224,6 +224,10 @@ describe("createSolver", () => {
     // The same solution split over several comments on the same writing.
     const split = solved.split("\n").map((text) => ({ kind: "comment", box: last, text }))
     expect(String(await annotate.execute({ page: 1, marks: [score, ...split] } as never))).toContain("counting comments on the same writing as one")
+    // A correction on a circled word inside that line is a different point.
+    const circled = { kind: "comment", box: { x1: 30, y1: 5, x2: 36, y2: 12 }, text: "$2 + 1$" }
+    const twoLines = "$(2m + r)(\\alpha^2 + 2) = 0$\n$(2m - r)^2 + 2n^2 = 0$ অথবা $2m + r = 0$"
+    expect(String(await annotate.execute({ page: 1, marks: [score, circled, { kind: "comment", box: last, next: true, text: twoLines }] } as never))).toMatch(/^Page 1/)
     // The next step and the result is fine.
     const hint = "$t_1 t_2 = \\frac{4u^2 \\sin\\alpha \\cos\\alpha}{g^2}$\n$R = \\frac{1}{2} g t_1 t_2$"
     expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "comment", box: last, next: true, text: hint }] } as never))).toMatch(/^Page 1/)

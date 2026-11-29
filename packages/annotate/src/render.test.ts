@@ -146,12 +146,18 @@ describe("comment on a crowded page", () => {
   }
   const comment = { kind: "comment" as const, text: "Show the radical chain steps here", box: { x1: 20, y1: 40, x2: 60, y2: 50 } }
 
-  it("writes it in white space added below the page, numbered at its writing", () => {
+  it("writes it in white space added below the page, under its writing, with no number", () => {
     const second = { ...comment, text: "$t_1 t_2 = \\frac{2u^2 \\sin 2\\alpha}{g^2}$", box: { x1: 50, y1: 60, x2: 90, y2: 70 } }
     const placed = placeMarks(mockCtx(600, 240), crowded(600, 240), [comment, second], { snap: false })
     expect(placed.map((p) => p.extended)).toEqual([1, 2])
-    expect(placed.map((p) => p.marker?.text)).toEqual(["(1)", "(2)"])
-    for (const p of placed) expect(p.textBox!.y1).toBeGreaterThanOrEqual(240)
+    expect(placed.map((p) => p.lines![0])).toEqual([comment.text, second.text])
+    for (const p of placed) {
+      expect(p.textBox!.y1).toBeGreaterThanOrEqual(240)
+      // Its middle is under its writing, as far as the page edges allow.
+      const middle = (p.textBox!.x1 + p.textBox!.x2) / 2
+      expect(middle).toBeGreaterThan(p.box.x1 - 100)
+      expect(middle).toBeLessThan(p.box.x2 + 100)
+    }
     // One under the other, never on top of each other.
     expect(overlapArea(placed[0]!.textBox!, [placed[1]!.textBox!])).toBe(0)
     expect(extensionOf(placed, 240)).toBeGreaterThan(0)

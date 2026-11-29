@@ -248,7 +248,7 @@ export function createSolver(input: {
         const note = [
           `Page ${n}: ${marks.length} marks placed`,
           ...(snappable.length ? [`(${snapped}/${snappable.length} snapped to ink)`] : []),
-          ...(below ? [`; ${below} comment(s) had no blank paper beside their writing, so they are written in white space added below the page, numbered at their writing`] : []),
+          ...(below ? [`; ${below} comment(s) had no blank paper beside their writing, so they are written in white space added below the page, under their writing`] : []),
         ].join(" ")
         if (preview) return image(`${note}. Check that each sits cleanly on the writing it is about.`, options.previewGrid ? withGrid(canvas, FULL_PAGE) : canvas)
         return `${note}.`
@@ -389,11 +389,17 @@ export function createSolver(input: {
   }
 }
 
-/** Groups comments whose boxes mostly cover each other (at least half the smaller box): they are about the same writing. */
+/**
+ * Groups comments whose boxes are nearly the same (their overlap is at least 60% of their union): they are
+ * about the same writing. A small circled word inside a line's box is a different point and stays apart.
+ */
 function sameWriting(comments: Mark[]): Mark[][] {
   const groups: Mark[][] = []
   const area = (b: GridBox) => Math.max(0, b.x2 - b.x1) * Math.max(0, b.y2 - b.y1)
-  const same = (a: Mark, b: Mark) => overlapArea(a.box, [b.box]) >= 0.5 * Math.min(area(a.box), area(b.box))
+  const same = (a: Mark, b: Mark) => {
+    const both = overlapArea(a.box, [b.box])
+    return both >= 0.6 * (area(a.box) + area(b.box) - both)
+  }
   for (const c of comments) {
     const joined = groups.filter((g) => g.some((m) => same(m, c)))
     const merged = [...joined.flat(), c]

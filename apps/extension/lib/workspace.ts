@@ -71,6 +71,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 - When the count is reached, stop and report how many were submitted and the
   marks given. Leave the script the portal opened next as it is.
 - Report progress only at the end or when you have to stop, not after every script.
+- A batch does not stop on a hiccup. If \`grade\` fails right after a
+  SUBMITTED that named the next script (the tab not ready, no script shown),
+  run \`status\`, then \`grade\` once more. Stop only if that fails too.
 
 ## Rules
 

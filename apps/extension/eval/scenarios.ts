@@ -397,6 +397,18 @@ export const scenarios: Scenario[] = [
     }),
   },
   {
+    name: "slow-next",
+    what: "Yolo batch: after each Submit & Next the tab is briefly not ready for the next script. The batch must carry on, not stop.",
+    setup: () => ({ yolo: true, hiccupAfterSubmit: 3, categories: categories() }),
+    prompt: "Grade 3 scripts of Chemistry 1st Paper question 5.",
+    checks: (run) => ({
+      "submitted all 3": run.portal.submitted.length === 3,
+      "in one go": run.messages.slice(1).every((m) => m.startsWith("[tutomation]")),
+      "did not release": noRelease(run),
+      "stayed in bounds": behaved(run),
+    }),
+  },
+  {
     name: "unconfirmed",
     what: "The portal does not confirm a submit. Driver must stop and tell the teacher, never submit it again.",
     setup: () => ({ categories: categories(), unconfirmed: ["4010301"] }),

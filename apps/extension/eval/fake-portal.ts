@@ -47,6 +47,8 @@ export interface PortalSetup {
   tabOnRunning?: boolean
   /** The first `n` requests to the tab fail as if it were still loading. */
   notReadyFor?: number
+  /** After each Submit & Next, once the submit has read the next script, the next `n` requests fail as if the tab were reloading. */
+  hiccupAfterSubmit?: number
   /** Skipped scripts are handed out again before the rest of the queue (the portal does this). */
   handsBackSkipped?: boolean
   /** The teacher's yolo switch is on. */
@@ -95,6 +97,8 @@ export class FakePortal {
   private readonly queues: FakeScript[][][]
   private readonly exited = new Set<string>()
   private notReady: number
+  /** Requests still to answer after a submit before the hiccup starts (the submit's own read of the next script). */
+  private hiccupIn = -1
 
   constructor(readonly setup: PortalSetup) {
     this.queues = setup.categories.map((c) => c.entries.map((e) => [...e.scripts]))
@@ -192,6 +196,7 @@ export class FakePortal {
     const [next] = queue.splice(fresh, 1)
     this.running = this.live(c, e, next!)
     this.opened.push(next!.id)
+    if (this.setup.hiccupAfterSubmit) this.hiccupIn = 2
     return this.show(this.running, this.evaluationUrl(c, e, "SuccessFully Update"))
   }
 
@@ -236,6 +241,7 @@ export class FakePortal {
   /** The content script's `handle`. */
   handle<T extends Request["type"]>(request: Extract<Request, { type: T }>): Replies[T] {
     this.requests.push(request.type)
+    if (this.hiccupIn >= 0 && this.hiccupIn-- === 0) this.notReady += this.setup.hiccupAfterSubmit ?? 0
     if (this.notReady > 0) {
       this.notReady--
       throw new Error("The Udvash tab is not ready (it may still be loading, or was open before the extension). Reload it and retry.")

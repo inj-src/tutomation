@@ -28,12 +28,10 @@ export interface PlacedMark {
   /** A comment's text laid out, maths typeset. */
   layout?: TextLayout
   /**
-   * For a comment with no clean paper beside its writing: its number in the
-   * white space added below the page, where it is written. The same number
-   * is written at its writing (`marker`).
+   * For a comment with no clean paper beside its writing: its place (1, 2, ...) among the comments
+   * written in the white space added below the page, which is simply more paper.
    */
   extended?: number
-  marker?: { text: string; box: Rect; scale: number; outline?: string }
 }
 
 export interface PlaceOptions {
@@ -356,28 +354,28 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     p.outline = outlineIf(p.textBox)
     taken.push(p.textBox)
   }
-  // White space added below the page, as a teacher extends the page in Udvash's editor: each comment
-  // there is numbered, and the number is written at its writing.
-  let y = height + gap
-  const left = Math.round(width * 0.03)
-  for (const [i, p] of extended.entries()) {
-    const label = `(${i + 1})`
-    const markerScale = 0.85
-    ctx.font = fontFor(k * markerScale)
-    const markerLayout = layoutText(ctx, label, fontSize(k * markerScale), width)
-    const mpad = textPad(k * markerScale)
-    const spot = blankSpot(ink, p.box, { w: markerLayout.width + mpad * 2, h: markerLayout.height + mpad * 2 }, taken, gap)
-    p.marker = { text: label, box: spot.box, scale: markerScale, outline: outlineIf(spot.box) }
-    taken.push(spot.box)
-    ctx.font = fontFor(k)
+  // White space added below the page, as a teacher extends the page in Udvash's editor. It is simply more
+  // paper: each comment goes under the column of its writing (a next step from the writing's left edge),
+  // as high as it fits beside the others, in the order the writing comes on the page. No numbers or markers.
+  const edge = Math.round(width * 0.03)
+  const below: Rect[] = []
+  const inOrder = [...extended].sort((a, b) => a.box.y1 - b.box.y1 || a.box.x1 - b.box.x1)
+  for (const [i, p] of inOrder.entries()) {
     p.extended = i + 1
-    p.layout = layoutText(ctx, `${label} ${textOf(p.mark)}`, fontSize(k), width * 0.94, width * 0.9)
+    p.layout = layoutText(ctx, textOf(p.mark), fontSize(k), width * 0.94, width * 0.9)
     p.lines = plainLines(p.layout)
     p.textScale = 1
     const pad = textPad(k)
-    p.textBox = { x1: left, y1: y, x2: left + p.layout.width + pad * 2, y2: y + p.layout.height + pad * 2 }
+    const w = p.layout.width + pad * 2
+    const h = p.layout.height + pad * 2
+    const want = p.mark.next ? p.box.x1 : (p.box.x1 + p.box.x2) / 2 - w / 2
+    const x = Math.round(Math.max(edge, Math.min(width - edge - w, want)))
+    // The highest row in the added space where it clears every comment already there.
+    const rows = [height + gap, ...below.map((b) => b.y2 + Math.round(gap / 2))].sort((a, b) => a - b)
+    const y = rows.find((y) => overlapArea({ x1: x - gap, y1: y, x2: x + w + gap, y2: y + h }, below) === 0)!
+    p.textBox = { x1: x, y1: y, x2: x + w, y2: y + h }
     p.textInk = 0
-    y = p.textBox.y2 + Math.round(gap / 2)
+    below.push(p.textBox)
   }
   ctx.restore()
   return placed
@@ -407,14 +405,9 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[], page: { wid
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
   ctx.lineJoin = "round"
-  for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout, marker } of placed) {
+  for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
     if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : 1.05))
-    if (marker) {
-      const kk = k * marker.scale
-      ctx.font = fontFor(kk)
-      drawText(ctx, layoutText(ctx, marker.text, fontSize(kk), Infinity), marker.box.x1 + textPad(kk), marker.box.y1 + textPad(kk), marker.outline)
-    }
     if (!textBox) continue
     const kk = k * textScale
     const pad = textPad(kk)

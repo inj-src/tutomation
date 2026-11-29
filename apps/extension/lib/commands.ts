@@ -411,6 +411,41 @@ async function mustBeRunning(tabId: number) {
   )
 }
 
+/** How long `grade` waits for the tab to show the running script before it reloads the tab, and again after. */
+const SETTLE_MS = 15_000
+const POLL_MS = 1_000
+
+/**
+ * The script the tab shows and the account runs, once the tab has settled. Just after Submit & Next the
+ * tab can still be loading the next script (the content script not answering yet, or a page in between),
+ * which is no reason to stop a batch: wait for it. If the account then runs a script the tab does not
+ * show while the tab is on a question's display page, load that page again once: with a script of that
+ * question running, the portal shows that script, so this never opens another one. Anything else
+ * fails as `mustBeRunning` explains.
+ */
+async function settledOpen(tabId: number): Promise<Evaluation> {
+  const look = () => observePortal(tabId).catch(() => null)
+  let view = await look()
+  // Nothing running and nothing expected: no point waiting.
+  if (view?.kind === "login" || (view?.kind === "idle" && !state.open)) return mustBeRunning(tabId)
+  for (const reload of [false, true]) {
+    if (reload) {
+      // Load the display page afresh with a plain GET (a reload could resend the submit form).
+      const expected = view?.kind === "elsewhere" && state.open && sameQuestion(view.running.key, state.open.evaluation.key)
+      const url = expected ? ((await browser.tabs.get(tabId).catch(() => null))?.url ?? "") : ""
+      if (!/\/ExamSaqQuestionDisplay\b/i.test(url)) break
+      await goTo(tabId, url, SETTLE_MS).catch(() => {})
+    }
+    const deadline = Date.now() + SETTLE_MS
+    while (view?.kind !== "open" && view?.kind !== "login" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, POLL_MS))
+      view = await look()
+    }
+    if (view?.kind === "open") return view.shown
+  }
+  return mustBeRunning(tabId)
+}
+
 /** `state.open` must still be what the tab shows and what the account runs; if not, it is forgotten and the command stops. */
 async function confirmOpen(open: OpenScript) {
   const view = await observePortal(open.tabId)
@@ -479,11 +514,8 @@ export const gradeCommand = guarded("grade", async (args, fs) => {
   let expectId: string | undefined
   if (!categoryArg) {
     // The script the teacher (or the portal's Submit & Next) has open in the tab.
-    const page = await ask(tab.id, { type: "page" })
-    if (page.kind === "login") return fail("The portal shows the login page. Ask the teacher to log in.")
-    if (page.kind !== "evaluation") return fail("No script is open in the Udvash tab. Use `grade <category #> <question>` to open one.")
     if (reviewWaiting()) return fail("A review is still waiting for the teacher in the portal tab. Wait for their decision.")
-    const shown = await mustBeRunning(tab.id)
+    const shown = await settledOpen(tab.id)
     label = `the open script, ${await nameOf(shown.key, tab.id)}`
     expectId = shown.id
   } else {

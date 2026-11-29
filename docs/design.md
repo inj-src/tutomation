@@ -229,8 +229,10 @@ The solver usually annotates every page and finishes in one reply.
   If its best spot still overlaps another mark, or more than 2.5% of its box is
   writing (`CROWDED`; clean comments cover under 1%, ones written over a line
   3–8%), the page is extended instead, as Udvash's own editor does: white space
-  is added below the page, the comment is written there as "(1) ...", and a
-  small "(1)" goes on blank paper by its writing. The taller page is what is
+  is added below the page and treated as more of the same paper, with no
+  numbers or markers: each such comment goes under the column of its writing
+  (a next step from the writing's left edge), as high as it fits beside the
+  others, in the order the writing comes. The taller page is what is
   submitted (the portal reads its real size from the JPEG).
 - **Background** around the photo (the desk, a laptop, a dark frame) is found
   as whole neighbourhoods much darker than the paper. Text never goes there:
@@ -268,6 +270,11 @@ Carried over from v1, to be refined later:
   from the sample answer or quote the student;
 - process right, result wrong (a calculation slip, a misspelt name): the process
   keeps its marks; only the result loses them;
+- a result printed in the question ("prove that", "দেখাও যে") earns nothing
+  for being written down: if the working breaks and the given result still
+  appears at the end, it was copied, so it gets no marks and no tick (on
+  2026-11-29 a broken derivation got 1/2.5 for its copied conclusion; with
+  the rule, 0 in three re-grades);
 - underline wrong lines or portions, circle wrong words or formulas, tick
   correct portions where useful; mix freely. No crosses: Udvash's teachers
   don't use them, so the solver's tool no longer offers one (the renderer still
@@ -275,13 +282,17 @@ Carried over from v1, to be refined later:
 - comments read like a busy examiner's margin notes: only the expected term,
   item or value (`পাতিত পানি কাই`, `x = 0, ½`), never a sentence and never
   words that just say it is missing or wrong (`উল্লেখ নেই`, `লেখা হয়নি`);
+- maths comments are equations, not sentences: a step is named in maths
+  (`$(ii) \times 2 + (i) \Rightarrow ...$`) and chained with `\Rightarrow`;
+  the only words are connectors the sample answer uses (অথবা, or);
 - maths: a complete but wrong answer gets one mark on the critical line where
   it first goes wrong, with that line corrected; an unfinished one gets only its
   one next step (and the final result when missing), continuing the student's
   own method, as a `next` comment, never the rest of the solution. `annotate`
   sends back any comment over 2 lines or 3 formulas (`commentTooLong`; on
   2026-11-29 a near-blank answer got a 4-line derivation), counting comments
-  whose boxes mostly cover each other as one (the solver then split the
+  with nearly the same box (overlap at least 60% of their union) as one; a
+  circled word's correction inside a commented line stays separate (the solver then split the
   derivation over four). A comment never repeats a line the student already
   wrote correctly: only the wrong part is marked, and an unjustified jump gets
   the step that should have come next. `nextLineSpot` puts

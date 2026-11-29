@@ -1,18 +1,10 @@
-import { createSolver, DEFAULT_SOLVER_OPTIONS, solverModelName, solverProvider, type Canvas, type Platform, type SolverModel, type SolverResult } from "@repo/annotate"
+import { createSolver, DEFAULT_SOLVER_OPTIONS, solverModelName, solverProvider, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
 import type { Flow } from "./messages"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
-
-/**
- * The solver: the stronger model, on the ChatGPT plan. Effort low: on test
- * scripts the time goes on round trips, not thinking. Gemini 4 Hydrogen (high)
- * through the CLI proxy was tried on 2026-11-25 (better comments, 2× slower,
- * stricter); its commenting pattern is now in the solver prompt. To use it:
- * `{ via: "cliproxy", id: "gemini-4-hydrogen", effort: "high" }`.
- */
-const SOLVER_MODEL: SolverModel = { via: "codex", id: "gpt-6.1-terra", effort: "medium" }
+import { solverModel } from "./settings"
 
 /** The CLI proxy's client key, from `WXT_CLIPROXY_API_KEY` in apps/extension/.env.local (not committed). */
 function cliproxyKey() {
@@ -67,15 +59,17 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const images = await Promise.all(input.pages.map((p) => createImageBitmap(new Blob([p.bytes as BlobPart], { type: p.mimeType }))))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
+  // The teacher's pick in the side panel (default gpt-6.1-terra medium); a change applies from the next script.
+  const model = await solverModel()
   const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const agent = createFxAgent({
     name: "solver",
-    ...solverProvider(SOLVER_MODEL, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
+    ...solverProvider(model, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
   })
   const started = Date.now()
-  const label = `solving ${input.scriptId} (${solverModelName(SOLVER_MODEL)})`
+  const label = `solving ${input.scriptId} (${solverModelName(model)})`
   activity.set(`${label}: reading`)
   try {
     const turn = agent.session().prompt(

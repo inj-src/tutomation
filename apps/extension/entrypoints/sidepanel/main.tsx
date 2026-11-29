@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client"
 import { activity } from "@/lib/activity"
 import { reopenApproval, watchPending } from "@/lib/approval"
 import { loadCredentials, signOut } from "@/lib/chatgpt-auth"
-import { setYoloMode, watchYoloMode } from "@/lib/settings"
+import { DEFAULT_SOLVER, SOLVER_EFFORTS, SOLVER_MODELS, setSolverModel, setYoloMode, watchSolverModel, watchYoloMode } from "@/lib/settings"
 
 import { FxTerminal } from "./FxTerminal"
 import { SignIn } from "./SignIn"
@@ -22,6 +22,8 @@ function App() {
   useEffect(() => watchPending(setPending), [])
   const [yolo, setYolo] = useState(false)
   useEffect(() => watchYoloMode(setYolo), [])
+  const [solver, setSolver] = useState(DEFAULT_SOLVER)
+  useEffect(() => watchSolverModel(setSolver), [])
 
   return (
     <main className="flex h-dvh flex-col bg-neutral-950 text-sm text-neutral-300">
@@ -48,6 +50,27 @@ function App() {
               Review pending
             </button>
           )}
+          <label title="The model that grades each script, and its reasoning effort. A change applies from the next script." className="flex items-center gap-1 text-xs text-neutral-500">
+            Solver
+            <select
+              className="max-w-36 rounded border border-neutral-800 bg-neutral-900 px-1 py-0.5 text-xs text-neutral-300 hover:border-neutral-600"
+              value={`${solver.id}:${solver.effort}`}
+              onChange={(event) => {
+                const [id, effort] = event.target.value.split(":") as [string, (typeof SOLVER_EFFORTS)[number]]
+                void setSolverModel({ id, effort })
+              }}
+            >
+              {SOLVER_MODELS.map((id) => (
+                <optgroup key={id} label={id}>
+                  {SOLVER_EFFORTS.map((effort) => (
+                    <option key={effort} value={`${id}:${effort}`}>
+                      {id} · {effort}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
           <label
             title="Yolo mode: grades the solver is confident about are submitted without the review dialog. Low-confidence or flagged grades still ask."
             className={`flex cursor-pointer items-center gap-1.5 text-xs ${yolo ? "font-medium text-red-400" : "text-neutral-500 hover:text-neutral-300"}`}

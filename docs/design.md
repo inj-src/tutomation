@@ -157,7 +157,9 @@ was an assumption, so there is no cutoff. Instead:
 
 ## Solver
 
-A fresh headless `createFxAgent` on `gpt-6.1-terra` (effort medium) per script,
+A fresh headless `createFxAgent` per script, on the GPT model and effort the
+teacher picks in the side panel header (`lib/settings.ts`, default `gpt-6.1-terra`
+medium; read for every script, so a change applies to the next one),
 running in the side panel with libfx's own `codex` provider and the teacher's
 ChatGPT login (works from an extension page; verified live). Against
 gpt-6.2-sol low on the last 50 graded scripts (2026-11-29), terra medium gave

@@ -209,8 +209,8 @@ importers:
         specifier: 3.6.0
         version: 3.6.0
       libfx:
-        specifier: 0.0.16
-        version: 0.0.16
+        specifier: 0.0.18
+        version: 0.0.18
       lucide-react:
         specifier: 1.67.0
         version: 1.67.0(@types/react@19.3.0)(react@19.3.1)
@@ -277,8 +277,8 @@ importers:
         specifier: 26.6.6
         version: 26.6.6
       libfx:
-        specifier: 0.0.16
-        version: 0.0.16
+        specifier: 0.0.18
+        version: 0.0.18
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -552,27 +552,27 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@libfx/libfx-darwin-arm64@0.0.16':
-    resolution: {integrity: sha512-u4kmCFbVpOE9JdMDCi04c7LeOH6uKIJKpkDUxq1RyhW81Rx4MiI/5XtSXw702WIbxX57R5csOFvOp8uPDwzTEQ==}
+  '@libfx/libfx-darwin-arm64@0.0.18':
+    resolution: {integrity: sha512-/kceXY20WGPyjWHbQoh8+N6/MwilgwTVtlbegwXc2cSWh7IjxfVsRrIWLhapo9kV/9WuVqJEuofLZ6AC+azSgw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [darwin]
 
-  '@libfx/libfx-darwin-x64@0.0.16':
-    resolution: {integrity: sha512-LsbtrtH+Qnk4hCOw03SvYxNlyBtU+aIGr2CHjsogbNI2lfN4QZLp5eP3l84EFouVAgJzwFrMzJGlUGmyIc/zkw==}
+  '@libfx/libfx-darwin-x64@0.0.18':
+    resolution: {integrity: sha512-njuj4WPry2XGr4QjQ0IFDhIvlpr+AE7FiHDz4GmKIskZcQr2XuY0Akn15Gg8gkSUs23dksP02uAIMPUTgVSeOg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [darwin]
 
-  '@libfx/libfx-linux-arm64-gnu@0.0.16':
-    resolution: {integrity: sha512-8OeEF5y9mzGcG4eLmCYbaVO5jnVMF9GTdTLpu3ftSixhlt/nvxNjMJl6/+TGzHSQtUewNxR6aM820Hl4NW2PIw==}
+  '@libfx/libfx-linux-arm64-gnu@0.0.18':
+    resolution: {integrity: sha512-pmnrxPecH1ZQ+SlIBPWqiwvRBvvaIifGjWJUMivjK5zO5NykVm9Dpxvcq+wiIOBxq8ELlOHeus2AP8Erp2GV1Q==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@libfx/libfx-linux-x64-gnu@0.0.16':
-    resolution: {integrity: sha512-JAz5lUwGTTVqmVDT6p0a2o4m7lOFBPU+i3sYYYw3r+FQUPY+cV0r/AnXY40edA1ICf00EHlH9Okna5gWBr/Zyg==}
+  '@libfx/libfx-linux-x64-gnu@0.0.18':
+    resolution: {integrity: sha512-juIjPE2K1mhh8Zliehqah4dSyAJfVuvv/zj0y3yYDwVTyiW3kP7aJsVkv4Ink9yCpaqI84XEDfUFHWQyZfFzJg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [linux]
@@ -2438,8 +2438,8 @@ packages:
     engines: {node: '>=20.19'}
     hasBin: true
 
-  libfx@0.0.16:
-    resolution: {integrity: sha512-qA/b37rsJ8DNJXkg1+iyQCmzBbiXO+2lCXtdZzP6GjVPcStJEb3QkmhXEpOURb+VCfNc7L9gB6TiTXeS3/CPXQ==}
+  libfx@0.0.18:
+    resolution: {integrity: sha512-MH00vjVF1pqxcPzop/ZezSkIMENaLtHy8LCGJN7btsoTWW+OlzNXw1zm0aNJ6vRJBXfJ9x5D42GYhGUGbXdp2g==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   lightningcss-android-arm64@1.33.0:
@@ -3377,16 +3377,16 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@libfx/libfx-darwin-arm64@0.0.16':
+  '@libfx/libfx-darwin-arm64@0.0.18':
     optional: true
 
-  '@libfx/libfx-darwin-x64@0.0.16':
+  '@libfx/libfx-darwin-x64@0.0.18':
     optional: true
 
-  '@libfx/libfx-linux-arm64-gnu@0.0.16':
+  '@libfx/libfx-linux-arm64-gnu@0.0.18':
     optional: true
 
-  '@libfx/libfx-linux-x64-gnu@0.0.16':
+  '@libfx/libfx-linux-x64-gnu@0.0.18':
     optional: true
 
   '@mixmark-io/domino@2.2.0': {}
@@ -4979,12 +4979,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  libfx@0.0.16:
+  libfx@0.0.18:
     optionalDependencies:
-      '@libfx/libfx-darwin-arm64': 0.0.16
-      '@libfx/libfx-darwin-x64': 0.0.16
-      '@libfx/libfx-linux-arm64-gnu': 0.0.16
-      '@libfx/libfx-linux-x64-gnu': 0.0.16
+      '@libfx/libfx-darwin-arm64': 0.0.18
+      '@libfx/libfx-darwin-x64': 0.0.18
+      '@libfx/libfx-linux-arm64-gnu': 0.0.18
+      '@libfx/libfx-linux-x64-gnu': 0.0.18
 
   lightningcss-android-arm64@1.33.0:
     optional: true

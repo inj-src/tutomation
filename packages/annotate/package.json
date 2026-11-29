@@ -15,7 +15,7 @@
   "devDependencies": {
     "@napi-rs/canvas": "1.1.0",
     "@types/node": "26.6.6",
-    "libfx": "0.0.16",
+    "libfx": "0.0.18",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.0"

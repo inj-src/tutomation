@@ -15,11 +15,11 @@ session. There is no server, no Playwright, and no local vision model.
 Side panel                           Udvash tab (content script)
 ┌───────────────────────────┐        ┌─────────────────────────────┐
 │ fx terminal (fx-term.wasm) │  msgs  │ site actions (navigate,     │
-│  driver: gpt-6.2-sol       │◀──────▶│  scrape, release, skip,     │
+│  driver: gpt-6.1-terra low │◀──────▶│  scrape, release, skip,     │
 │  just-bash workspace with  │        │  submit POST)               │
 │  custom commands           │        │ approval dialog (shadcn in  │
 │ solver: createFxAgent      │        │  createShadowRootUi)        │
-│  (fx-core.wasm), gpt-6.2-sol        └─────────────────────────────┘
+│  (fx-core.wasm), picked in panel    └─────────────────────────────┘
 │ codex bridge (lib/codex-bridge.ts)
 └────────────┬──────────────┘
              │ AI Gateway protocol → AI SDK doStream, in the extension

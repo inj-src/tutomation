@@ -80,7 +80,7 @@ Object.assign(globalThis, {
 
 // --- settings ---------------------------------------------------------------------------------------
 
-const MODELS = (process.env.DRIVER_MODELS ?? "gpt-6.2-sol:low").split(",").map((spec) => {
+const MODELS = (process.env.DRIVER_MODELS ?? "gpt-6.1-terra:low").split(",").map((spec) => {
   const [id, effort = "low"] = spec.trim().split(":")
   return { id: id!, effort: effort as "low" | "medium" | "high" }
 })

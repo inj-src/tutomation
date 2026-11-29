@@ -661,7 +661,7 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
     annotated.push(path)
   }
   const { result } = output
-  const solution = JSON.stringify({ result, note, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2)
+  const solution = JSON.stringify({ result, note, model: output.model, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2)
   await fs.writeFile(`${dir}/solution.json`, solution)
   // A copy outlives the side panel; the dev build also writes it to runs/ (dev/runs-server.ts).
   void keepRun({

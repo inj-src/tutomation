@@ -51,6 +51,8 @@ export interface SolveOutput {
   pages: ReturnType<ReturnType<typeof createSolver>["pages"]>
   seconds: number
   usage: unknown
+  /** Which model graded it, e.g. `gpt-6.1-terra-medium`. */
+  model: string
 }
 
 /** Grades one scraped script with a fresh solver agent and renders its annotated pages. */
@@ -91,7 +93,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     const result = solver.result()
     if (!result) throw new Error(`The solver stopped without finishing (${ended.stopReason}${ended.error ? `: ${ended.error.message}` : ""}).`)
     const annotated = await Promise.all(solver.rendered().map(async ({ canvas }) => fromBase64(await platform.encode(canvas, "jpeg"))))
-    return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage: ended.usage }
+    return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage: ended.usage, model: solverModelName(model) }
   } finally {
     activity.set(null)
     images.forEach((image) => image.close())

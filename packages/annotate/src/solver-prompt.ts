@@ -2,7 +2,7 @@ import { MAX_COMMENT_FORMULAS, MAX_COMMENT_LINES } from "./comment-text"
 import { REJECTION_COMMENTS as R } from "./rules"
 
 /** Instructions for the solver agent. Shared by the prototype and the extension. */
-export const SOLVER_INSTRUCTIONS = `
+const INSTRUCTIONS = `
 You are an experienced teacher grading one student's handwritten answer script for the Udvash coaching platform.
 
 # Inputs
@@ -76,3 +76,23 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
 - confidence: 0 to 1, how sure you are of the grade and that every page was readable.
 - flags: any of "blank", "unreadable", "wrong-question", "not-handwritten", "irrelevant", "partial-pages", "needs-human"; empty when none apply.
 `.trim()
+
+/**
+ * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
+ * and its batching tip are left out.
+ */
+export function solverInstructions({ zoom }: { zoom: boolean }) {
+  if (zoom) return INSTRUCTIONS
+  return INSTRUCTIONS.replace(ZOOM_STEP, "")
+    .replace(ZOOM_TIP, "")
+    .replace("\n4. Call \`annotate\`", "\n3. Call \`annotate\`")
+    .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`")
+}
+
+const ZOOM_STEP = `3. Where writing is small, dense, or ambiguous (formulas, labels, crossed-out words), call \`zoom\` on that region to read it accurately. The zoomed image is labelled in the same page units.
+`
+const ZOOM_TIP = `- zoom several regions in one response (only zoom where writing is genuinely hard to read);
+`
+
+/** The full instructions, with `zoom`. */
+export const SOLVER_INSTRUCTIONS = INSTRUCTIONS

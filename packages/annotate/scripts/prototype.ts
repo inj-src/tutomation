@@ -2,7 +2,7 @@
  * Annotation prototype: runs the real solver loop (libfx agent + the solver's tools) on saved
  * scripts in runs/, for each A/B variant, and writes the annotated pages next to v1's output.
  *
- *   pnpm --filter @repo/annotate prototype [--snap on,off] [--preview-grid on,off] [--only <run-substring>]
+ *   pnpm --filter @repo/annotate prototype [--snap on,off] [--preview-grid on,off] [--zoom auto,on,off] [--only <run-substring>] [--last <n>]
  *
  * Output: runs/<run>/v3/snap-<on|off>_pgrid-<on|off>/{page-N.png, result.json, transcript.md}
  */
@@ -26,6 +26,10 @@ const { values: args } = parseArgs({
     snap: { type: "string", default: "on,off" },
     "preview-grid": { type: "string", default: "on,off" },
     only: { type: "string" },
+    // Offer the zoom tool: auto (only on large pages), on, off; comma-separated to compare.
+    zoom: { type: "string", default: "on" },
+    // Only the latest n captures.
+    last: { type: "string" },
     // Comma-separated models to compare, e.g. gpt-6.1-sol:low,cliproxy/gemini-4-hydrogen:high
     models: { type: "string", default: "gpt-6.1-sol:low" },
   },
@@ -33,7 +37,7 @@ const { values: args } = parseArgs({
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
 type Variant = SolverOptions & { model: SolverModel }
-const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}`
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -94,6 +98,7 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
     maxScore,
     seconds: Math.round((Date.now() - started) / 1000),
     toolCalls,
+    zoomOffered: solver.zoom,
     stopReason: result.stopReason,
     error: result.error,
     usage: result.usage,
@@ -119,10 +124,12 @@ for (const run of (await readdir(RUNS)).sort()) {
 const variants: Variant[] = []
 for (const spec of args.models.split(",")) {
   const model = parseSolverModel(spec)
-  for (const snap of flagValues(args.snap)) for (const previewGrid of flagValues(args["preview-grid"])) variants.push({ snap, previewGrid, model })
+  for (const snap of flagValues(args.snap))
+    for (const previewGrid of flagValues(args["preview-grid"]))
+      for (const zoom of args.zoom.split(",").map((z) => z.trim() as Variant["zoom"])) variants.push({ snap, previewGrid, zoom, model })
 }
 
-for (const run of byScript.values()) {
+for (const run of args.last ? [...byScript.values()].slice(-Number(args.last)) : byScript.values()) {
   const { maxScore, flow } = JSON.parse(await readFile(join(RUNS, run, "metadata.json"), "utf8")) as { maxScore: number; flow?: ScriptFlow }
   const results = await Promise.allSettled(variants.map((v) => solve(run, maxScore, v, flow)))
   for (const [i, r] of results.entries()) {

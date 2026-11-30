@@ -261,3 +261,23 @@ describe("createSolver", () => {
   })
 })
 
+
+describe("zoom", () => {
+  const tools = (pages: { width: number; height: number }[], zoom?: "auto" | "on" | "off") =>
+    createSolver({ platform: mockPlatform().platform, pages, options: { snap: true, previewGrid: false, zoom } })
+  it("is not offered on short-answer scans, which are already shown at full size", () => {
+    const solver = tools([{ width: 800, height: 398 }], "auto")
+    expect(solver.tools.map((t) => t.name)).not.toContain("zoom")
+    expect(solver.instructions).not.toMatch(/zoom/)
+    expect(solver.instructions).toMatch(/\n3\. Call `annotate`[\s\S]*\n4\. Call `finish`/)
+  })
+  it("is offered when a page is large, like a phone photo", () => {
+    const solver = tools([{ width: 800, height: 398 }, { width: 3000, height: 4000 }], "auto")
+    expect(solver.tools.map((t) => t.name)).toContain("zoom")
+    expect(solver.instructions).toMatch(/call `zoom`/)
+  })
+  it("can be forced either way", () => {
+    expect(tools([{ width: 800, height: 398 }], "on").tools.map((t) => t.name)).toContain("zoom")
+    expect(tools([{ width: 3000, height: 4000 }], "off").tools.map((t) => t.name)).not.toContain("zoom")
+  })
+})

@@ -3,7 +3,7 @@ import { inkMap, isSingleColour, overlapArea, type InkMap } from "./ink"
 import { commentProblems, commentTooLong } from "./comment-text"
 import { drawMarks, extensionOf, placeMarks, type PlacedMark } from "./render"
 import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
-import { SOLVER_INSTRUCTIONS } from "./solver-prompt"
+import { solverInstructions } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
 
 /**
@@ -45,9 +45,19 @@ export interface SolverOptions {
   snap: boolean
   /** Show the grid on the pages `annotate` returns (otherwise they show exactly what is submitted). */
   previewGrid: boolean
+  /**
+   * Offer the `zoom` tool (default "on"). "auto" offers it only when a page is larger than ZOOM_MIN_PX: a
+   * short-answer scan (800×398) is already shown at full size, so a zoom only enlarges the same pixels.
+   * On 30 such scans, leaving it out saved ~2 s and ~2k input tokens a script, but the marks drifted
+   * (mean 0.18 from the teacher-seen grade against 0.08 with zoom, and twice by 1–2 marks), so it stays on.
+   */
+  zoom?: "auto" | "on" | "off"
 }
 
-export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false }
+export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false, zoom: "on" }
+
+/** With `zoom: "auto"`, pages whose longer side is at most this are not zoomed. */
+export const ZOOM_MIN_PX = 1000
 
 export interface SolverResult {
   marks: number
@@ -94,6 +104,7 @@ export function createSolver(input: {
   const { platform, onFinish } = input
   const options = input.options ?? DEFAULT_SOLVER_OPTIONS
   const pages: Page[] = input.pages.map((image) => ({ image, rotation: 0, marks: [], fixed: [] }))
+  const zoom = options.zoom !== "off" && (options.zoom !== "auto" || input.pages.some((p) => Math.max(p.width, p.height) > ZOOM_MIN_PX))
   let result: SolverResult | null = null
   let maxMarks: number | undefined
   let flow: ScriptFlow | undefined
@@ -341,8 +352,10 @@ export function createSolver(input: {
   ]
 
   return {
-    tools,
-    instructions: SOLVER_INSTRUCTIONS,
+    tools: zoom ? tools : tools.filter((tool) => tool.name !== "zoom"),
+    instructions: solverInstructions({ zoom }),
+    /** Whether the solver was offered `zoom`. */
+    zoom,
 
     /** The first prompt: static per-question prefix (maxMarks + reference) first for prompt caching, then pages as JPEG. */
     async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string; flow?: ScriptFlow }) {

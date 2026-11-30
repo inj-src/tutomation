@@ -7,6 +7,8 @@ import { activity } from "./activity"
 import { trimPrompt } from "./driver-context"
 import { driverBusy } from "./driver-inbox"
 import { logDriver } from "./driver-link"
+import { appendDriverCall, type DriverCall } from "./log"
+import { failFastFetch, MODEL_REPLY_MS, NO_REPLY } from "./model-limits"
 import { freshCredentials } from "./chatgpt-auth"
 
 /**
@@ -36,7 +38,8 @@ async function session(): Promise<OpenAIOAuthSession> {
   }
 }
 
-const transport = createOpenAIOAuthTransport({ auth: session })
+// A usage-limit answer fails at once instead of being waited out (model-limits.ts).
+const transport = createOpenAIOAuthTransport({ auth: session, fetch: failFastFetch() })
 const provider = createOpenAIOAuth(transport)
 
 /** Only the driver model is offered, so `/model` cannot switch the driver to anything else. */
@@ -72,17 +75,35 @@ async function languageModel(request: Request) {
   const tick = setInterval(() => {
     if (!answering) activity.set(`driver: waiting for the model ${Math.round((Date.now() - started) / 1000)}s`)
   }, 1_000)
+  // No first output in time (the plan's usage limit): the request is cut and fx is told why.
+  const cut = new AbortController()
+  let firstAt: number | null = null
+  const deadline = setTimeout(() => firstAt === null && cut.abort(), MODEL_REPLY_MS)
+  const prompt = trimPrompt(body.prompt)
+  const call: DriverCall = { at: new Date(started).toISOString(), model: `${modelId}-${DRIVER_MODEL.effort}`, messages: body.prompt.length, sent: prompt.length, firstOutputMs: null, ms: 0, tokens: null }
+  let recorded = false
+  const record = (error?: string) => {
+    if (recorded) return
+    recorded = true
+    call.ms = Date.now() - started
+    call.firstOutputMs = firstAt === null ? null : firstAt - started
+    if (error) call.error = error
+    logDriver("call", JSON.stringify(call))
+    void appendDriverCall(call).catch(() => {})
+  }
   const done = () => {
     clearInterval(tick)
+    clearTimeout(deadline)
     activity.set(null)
     idle()
   }
+  const why = (error: unknown) => (cut.signal.aborted && !request.signal.aborted ? NO_REPLY : error instanceof Error ? error.message : String(error))
   let result: Awaited<ReturnType<ReturnType<typeof provider>["doStream"]>>
   try {
     result = await provider(modelId).doStream({
       // The gateway JSON carries image data URLs as strings; the provider wants URL objects.
       // Old batch turns are left out (driver-context.ts), so a long batch costs no more per request than a short one.
-      prompt: trimPrompt(body.prompt).map((message) => ({
+      prompt: prompt.map((message) => ({
         ...message,
         content: Array.isArray(message.content)
           ? message.content.map((part: Part) =>
@@ -96,7 +117,7 @@ async function languageModel(request: Request) {
       maxOutputTokens: body.maxOutputTokens,
       temperature: body.temperature,
       topP: body.topP,
-      abortSignal: request.signal,
+      abortSignal: AbortSignal.any([request.signal, cut.signal]),
       providerOptions: {
         openai: {
           // The pinned OpenAI adapter predates this model name and would drop its reasoning options.
@@ -110,7 +131,10 @@ async function languageModel(request: Request) {
     })
   } catch (error) {
     done()
-    throw error
+    record(why(error))
+    // A refusal or a cut request ends the turn with the reason, which fx shows; a thrown error would be retried.
+    if (request.signal.aborted) throw error
+    return new Response(`data: ${JSON.stringify({ type: "error", error: why(error) })}\n\n`, { headers: { "content-type": "text/event-stream" } })
   }
   const encoder = new TextEncoder()
   const send = (controller: ReadableStreamDefaultController<Uint8Array>, part: unknown) =>
@@ -122,6 +146,11 @@ async function languageModel(request: Request) {
         for (;;) {
           const { done: finished, value: part } = await reader.read()
           if (finished) break
+          if (firstAt === null && part.type !== "stream-start" && part.type !== "response-metadata") firstAt = Date.now()
+          if (part.type === "finish") {
+            const u = (part as { usage?: { inputTokens?: { total?: number; cacheRead?: number }; outputTokens?: { total?: number; reasoning?: number } } }).usage
+            if (u) call.tokens = { input: u.inputTokens?.total ?? null, cacheRead: u.inputTokens?.cacheRead ?? null, output: u.outputTokens?.total ?? null, reasoning: u.outputTokens?.reasoning ?? null }
+          }
           if (part.type === "text-delta") reply += (part as { delta?: string; textDelta?: string }).delta ?? (part as { textDelta?: string }).textDelta ?? ""
           if (part.type === "text-delta" || part.type.startsWith("tool-")) {
             answering = true
@@ -131,10 +160,12 @@ async function languageModel(request: Request) {
         }
       } catch (error) {
         // A failed request ends with an error fx can show.
-        const message = error instanceof Error ? error.message : String(error)
+        const message = why(error)
+        record(message)
         if (!request.signal.aborted) send(controller, { type: "error", error: message })
       } finally {
         logDriver("reply", reply)
+        record()
         done()
         controller.close()
       }

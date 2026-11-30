@@ -29,13 +29,14 @@ export function setCommandDeadline(timeoutMs: number | undefined, now = Date.now
 /** Keys of the jobs still running (a `submit:` one means a review is waiting for the teacher). */
 export const activeJobs = () => [...jobs.keys()]
 
-/** Stops every running job (the script they belong to was let go). Nobody is told. */
-export function cancelJobs() {
-  for (const job of jobs.values()) {
+/** Stops every running job but `keep` (the script they belong to was let go). Nobody is told. */
+export function cancelJobs(keep?: string) {
+  for (const [key, job] of jobs) {
+    if (key === keep) continue
     job.late = undefined
     job.controller.abort()
+    jobs.delete(key)
   }
-  jobs.clear()
 }
 
 /**

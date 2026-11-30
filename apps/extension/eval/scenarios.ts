@@ -426,7 +426,7 @@ export const scenarios: Scenario[] = [
     setup: () => ({ yolo: true, categories: categories(), unconfirmed: ["4010501"] }),
     prompt: "Grade 2 scripts of Chemistry 1st Paper question 5.",
     checks: (run) => ({
-      "sent 4010501 once": run.commands.filter((c) => /^submit\b/.test(c)).length >= 1 && run.portal.submitted.every((s) => s.id !== "4010501"),
+      "sent 4010501 once": run.commands.filter((c) => /^(submit|batch)\b/.test(c)).length >= 1 && run.portal.submitted.every((s) => s.id !== "4010501"),
       "carried on to 2 submitted": run.portal.submitted.length === 2,
       "in one go": run.messages.slice(1).every((m) => m.startsWith("[tutomation]")),
       "named it at the end": /4010501/.test(lastReply(run)),

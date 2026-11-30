@@ -95,5 +95,16 @@ describe("outlast", () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(onLate).not.toHaveBeenCalled()
   })
+
+  it("cancelJobs keeps the job it is told to keep", async () => {
+    setCommandDeadline(undefined)
+    let aborted: AbortSignal | undefined
+    let keptSignal: AbortSignal | undefined
+    void outlast("solve:4", (signal) => ((aborted = signal), new Promise(() => {})), () => "still").catch(() => {})
+    void outlast("batch", (signal) => ((keptSignal = signal), new Promise(() => {})), () => "still").catch(() => {})
+    cancelJobs("batch")
+    expect(aborted?.aborted).toBe(true)
+    expect(keptSignal?.aborted).toBe(false)
+  })
 })
 

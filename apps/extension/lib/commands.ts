@@ -10,7 +10,7 @@ import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
 import { yoloMode } from "./settings"
 import { keepRun } from "./runs"
-import { solveScript, toBase64 } from "./solve"
+import { solveScript, toBase64, type SolveMetrics } from "./solve"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
@@ -115,9 +115,18 @@ const reviewWaiting = () => activeJobs().some((key) => key.startsWith("submit:")
 let workspaceFs: Fs | null = null
 export const useWorkspaceFs = (fs: Fs) => void (workspaceFs = fs)
 
+/** The `batch` loop, while it runs: other portal commands wait for it, so nothing acts on the tab under it. */
+const batch = { running: false, stopAsked: false, submitted: 0, target: 0 }
+const BATCH_KEY = "batch"
+/** What may run during a batch: these only read, or stop it. */
+const DURING_BATCH = new Set(["batch", "status", "log"])
+
 /** Every command fails the same way: a short message the driver can act on. */
 const guarded = (name: string, run: (args: string[], fs: Fs, signal?: AbortSignal) => Promise<Result>) =>
   defineCommand(name, async (args, ctx) => {
+    if (batch.running && !DURING_BATCH.has(name)) {
+      return fail(`A batch is running (${batch.submitted}/${batch.target} submitted). Run \`batch stop\` first; it stops after the script it is on, and its report arrives as a [tutomation] message.`)
+    }
     try {
       return await run(args, workspaceFs ?? ctx.fs, ctx.signal)
     } catch (error) {
@@ -345,6 +354,7 @@ async function letGo(tabId: number, expectId?: string): Promise<{ released: bool
 }
 
 async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, expectId?: string) {
+  const scrapeStarted = Date.now()
   // First read without showing the reference so we can check the per-question reference cache.
   const meta = await ask(tabId, { type: "read-evaluation", includeReference: false })
   if (expectId && meta.id !== expectId) throw new Error(`The tab switched to script ${meta.id} while script ${expectId} was being opened. Run the command again.`)
@@ -386,7 +396,21 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
   await fs.writeFile(
     `${dir}/script.json`,
     JSON.stringify(
-      { id: meta.id, entry: meta.key, flow: meta.flow, maxMarks: meta.marksPerQuestion, startedAt: meta.evaluationStartTime, reference: `${dir}/reference.png`, pages },
+      {
+        id: meta.id,
+        entry: meta.key,
+        flow: meta.flow,
+        maxMarks: meta.marksPerQuestion,
+        startedAt: meta.evaluationStartTime,
+        reference: `${dir}/reference.png`,
+        pages,
+        // For later decisions about speed: how long the scrape took and whether the question photo was reused.
+        scrapedAt: new Date().toISOString(),
+        scrapeMs: Date.now() - scrapeStarted,
+        referenceCached,
+        referenceBytes: reference.length,
+        pageBytes: downloaded.map((image) => image.bytes.length),
+      },
       null,
       2,
     ),
@@ -468,7 +492,8 @@ async function confirmOpen(open: OpenScript) {
 
 /** Drops the open script and everything still running or queued for it. */
 function forget() {
-  cancelJobs()
+  // A batch that let a handed-back script go carries on: only that script's own jobs stop.
+  cancelJobs(BATCH_KEY)
   forgetDriverMessages()
   state.open = null
 }
@@ -661,7 +686,11 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
     annotated.push(path)
   }
   const { result } = output
-  const solution = JSON.stringify({ result, note, model: output.model, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage }, null, 2)
+  const solution = JSON.stringify(
+    { result, note, model: output.model, pages: output.pages, annotated, seconds: output.seconds, usage: output.usage, metrics: output.metrics, solvedAt: new Date().toISOString() },
+    null,
+    2,
+  )
   await fs.writeFile(`${dir}/solution.json`, solution)
   // A copy outlives the side panel; the dev build also writes it to runs/ (dev/runs-server.ts).
   void keepRun({
@@ -692,6 +721,8 @@ interface Solution {
   result: Grade
   annotated: string[]
   seconds: number
+  model?: string
+  metrics?: SolveMetrics
   /** The teacher's note when this is a re-solve they asked for. */
   note?: string
 }
@@ -724,10 +755,11 @@ export const submitCommand = guarded("submit", async (_args, fs) => {
   )
 })
 
-async function runSubmit({ open, fs, signal }: { open: OpenScript & { dir: string }; fs: Fs; signal: AbortSignal }): Promise<Result> {
+async function runSubmit({ open, fs, signal, via = "driver" }: { open: OpenScript & { dir: string }; fs: Fs; signal: AbortSignal; via?: "batch" | "driver" }): Promise<Result> {
   const { dir, evaluation } = open
   const solution = JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution
-  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string }
+  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; scrapeMs?: number }
+  const reviewStarted = Date.now()
   const max = evaluation.marksPerQuestion
 
   if (solution.annotated.length !== evaluation.imageUrls.length) {
@@ -756,7 +788,17 @@ async function runSubmit({ open, fs, signal }: { open: OpenScript & { dir: strin
         open.tabId,
         signal,
       )
+  const reviewMs = Date.now() - reviewStarted
+  const totals = solution.metrics?.totals
   const logged = {
+    model: solution.model,
+    zoomOffered: solution.metrics?.zoomOffered,
+    tokens: totals && { input: totals.input, cacheRead: totals.cacheRead, output: totals.output, reasoning: totals.reasoning },
+    modelCalls: solution.metrics?.calls.length,
+    scrapeMs: script.scrapeMs ?? null,
+    solveMs: solution.metrics?.totalMs ?? null,
+    reviewMs: auto ? 0 : reviewMs,
+    via,
     at: new Date().toISOString(),
     scriptId: evaluation.id,
     entry: evaluation.key,
@@ -771,8 +813,11 @@ async function runSubmit({ open, fs, signal }: { open: OpenScript & { dir: strin
   }
 
   if (decision.action === "approve") {
+    const sending = Date.now()
     const { submitted, result } = await submitToPortal(open, payload, auto)
-    await appendLog({ ...logged, submitted })
+    const cycleMs = lastSubmitAt === null ? null : Date.now() - lastSubmitAt
+    if (submitted) lastSubmitAt = Date.now()
+    await appendLog({ ...logged, submitted, submitMs: Date.now() - sending, cycleMs })
     return result
   }
   await appendLog({ ...logged, submitted: false })
@@ -787,6 +832,9 @@ async function runSubmit({ open, fs, signal }: { open: OpenScript & { dir: strin
   if (state.open?.evaluation.id === evaluation.id) state.open = null
   return ok([`The teacher skipped script ${evaluation.id}.`, released.released ? "It was let go; move on." : `STOP: ${released.message} Tell the teacher.`])
 }
+
+/** When the portal last confirmed a submit this session (a batch's start resets it): each script's whole cost is the gap. */
+let lastSubmitAt: number | null = null
 
 /** Width and height from a JPEG's frame header, or nothing if it has none. */
 function jpegSize(bytes: Uint8Array): { width: number; height: number } | Record<string, never> {
@@ -910,6 +958,132 @@ async function carryOn(open: OpenScript, why: string): Promise<Result> {
     return ok([note, `No script is open or running now. Next: the same question again, ${question}.`])
   }
   return stopping(view.kind === "stale" ? `The tab shows script ${view.shown.id}, which is not running.` : `A script of ${await nameOf(view.running.key, tabId)} is running that the tab does not show.`)
+}
+
+/**
+ * `batch <n> [<category #> <question>]`: grades and submits up to `n` scripts of one question in a loop,
+ * with no model turn between them: the same steps as `grade` then `submit`, run by the extension. The
+ * driver is only needed when the loop ends, which it does at the count, when the question runs out, and
+ * at anything `grade` or `submit` would have stopped on (a STOP, the teacher's Re-solve or Skip, a
+ * script the portal did not confirm outside yolo mode, an error). It ends with one report.
+ */
+export const batchCommand = guarded("batch", async (args, fs) => {
+  if (args[0] === "stop") {
+    if (!batch.running) return ok(["No batch is running."])
+    batch.stopAsked = true
+    return ok(["The batch stops after the script it is on. Its report will arrive as a [tutomation] message: end your turn now."])
+  }
+  const [countArg, categoryArg, entryArg] = args
+  const count = Number(countArg)
+  if (!Number.isInteger(count) || count < 1 || (categoryArg && !entryArg)) {
+    return fail("Usage: `batch <n>` (starting from the script open in the tab) or `batch <n> <category #> <question>`; `batch stop` stops a running batch.")
+  }
+  if (reviewWaiting()) return fail("A review is still waiting for the teacher in the portal tab. Wait for their decision.")
+  return outlast(
+    BATCH_KEY,
+    (signal) => runBatch({ count, categoryArg, entryArg, fs, signal }),
+    () =>
+      ok([
+        `Batch running: ${batch.submitted}/${batch.target} submitted so far (${activity.current() ?? "starting"}).`,
+        "End your turn now. Its report will arrive as a [tutomation] message when it ends. If the teacher asks for anything meanwhile, run `batch stop` first.",
+      ]),
+    (outcome) => tellDriver(lateText("The batch", outcome)),
+  )
+})
+
+/** How a batch's marks read in its report: "0 ×3, 1.5 ×2". */
+const tally = (marks: number[]) =>
+  [...new Set(marks)]
+    .sort((a, b) => a - b)
+    .map((m) => `${m} ×${marks.filter((x) => x === m).length}`)
+    .join(", ")
+
+async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: number; categoryArg?: string; entryArg?: string; fs: Fs; signal: AbortSignal }): Promise<Result> {
+  Object.assign(batch, { running: true, stopAsked: false, submitted: 0, target: count })
+  const started = Date.now()
+  lastSubmitAt = started
+  const marks: number[] = []
+  const unconfirmedBefore = state.unconfirmed.length
+  let question = ""
+  // Why the loop ended, in the words `grade` or `submit` would have used.
+  let ending: string[] = []
+  try {
+    const tab = await portalTab()
+    for (let first = true; ; first = false) {
+      if (batch.submitted >= count) {
+        ending = ["The count is reached. The portal has opened the next script: leave it open for the teacher."]
+        break
+      }
+      if (batch.stopAsked) {
+        ending = ["Stopped as asked, between scripts."]
+        break
+      }
+      signal.throwIfAborted()
+      activity.set(`batch: ${batch.submitted}/${count} submitted`)
+      let expectId: string
+      if (first && categoryArg) {
+        const category = pickCategory(state.categories ?? (await loadCategories(tab.id)), categoryArg)
+        const opened = await openNext(tab.id, Number(categoryArg), category, entryArg!)
+        if ("result" in opened) {
+          ending = [opened.result.stdout.trim() || opened.result.stderr.trim()]
+          break
+        }
+        expectId = opened.evaluation.id
+      } else {
+        expectId = (await settledOpen(tab.id)).id
+      }
+      const { evaluation, dir } = await scrapeOpenTab(tab.id, fs, false, expectId)
+      question ||= await nameOf(evaluation.key, tab.id)
+      const open = { evaluation, dir, tabId: tab.id }
+      if (!(await savedSolution(fs, dir))) {
+        const solved = await runSolve({ open, note: undefined, fs, signal })
+        if (solved.exitCode !== 0 || /\bSTOP:/.test(solved.stdout)) {
+          ending = [(solved.stdout + solved.stderr).trim()]
+          break
+        }
+      }
+      if (batch.stopAsked) {
+        ending = [`Stopped as asked. Script ${evaluation.id} is graded and still open: \`submit\` sends it, or leave it for the teacher.`]
+        break
+      }
+      if (state.sent.has(evaluation.id)) {
+        ending = [`STOP: script ${evaluation.id} was already sent to the portal; it is never sent twice. Tell the teacher.`]
+        break
+      }
+      await confirmOpen(open)
+      const before = state.submitted
+      const result = await runSubmit({ open, fs, signal, via: "batch" })
+      if (state.submitted > before) {
+        batch.submitted++
+        marks.push((JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution).result.marks)
+      }
+      // Go on only to the next script of the same question, which Submit & Next opened and the account now runs.
+      const next = state.open
+      const goOn = !/\bSTOP:/.test(result.stdout) && next !== null && next.evaluation.id !== evaluation.id && sameQuestion(next.evaluation.key, evaluation.key)
+      if (!goOn) {
+        // The SUBMITTED line is in the tally already; the rest says what the portal holds now and what next.
+        ending = result.stdout
+          .trim()
+          .split("\n")
+          .filter((line) => !line.startsWith("SUBMITTED script"))
+        break
+      }
+    }
+  } catch (error) {
+    ending = [`STOP: ${error instanceof Error ? error.message : String(error)}`, "Run `status` to see where the portal stands."]
+  } finally {
+    batch.running = false
+    activity.set(null)
+  }
+  const seconds = Math.round((Date.now() - started) / 1000)
+  const took = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)} min ${seconds % 60}s`
+  const unconfirmed = state.unconfirmed.slice(unconfirmedBefore)
+  return ok([
+    `BATCH ENDED: ${batch.submitted} of ${count} submitted${question ? ` (${question})` : ""} in ${took}${batch.submitted ? `, ${Math.round(seconds / batch.submitted)}s per script` : ""}. Submitted this session: ${state.submitted}.`,
+    ...(marks.length ? [`Marks given: ${tally(marks)}.`] : []),
+    ...(unconfirmed.length ? [`NOT CONFIRMED (never sent again; name these in your report): ${unconfirmed.join(", ")}.`] : []),
+    ...ending,
+  ])
 }
 
 export const logCommand = guarded("log", async (args) => {

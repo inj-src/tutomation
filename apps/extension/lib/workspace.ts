@@ -1,7 +1,7 @@
 import { Bash } from "just-bash/browser"
 import type { FxWorkspace } from "libfx/browser"
 
-import { gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, statusCommand, submitCommand, useWorkspaceFs } from "./commands"
+import { batchCommand, gradeCommand, logCommand, navigateCommand, releaseCommand, scrapeCommand, selftestCommand, skipCommand, solveCommand, statusCommand, submitCommand, useWorkspaceFs } from "./commands"
 import { driverBusy } from "./driver-inbox"
 import { logDriver } from "./driver-link"
 import { setCommandDeadline } from "./jobs"
@@ -32,6 +32,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 | \`solve\` | grades the scraped script with a separate solver; prints marks, confidence and a summary |
 | \`solve --note "<text>"\` | grades it again, taking the teacher's note into account |
 | \`submit\` | the teacher reviews the grade in the portal tab (Approve, Re-solve or Skip); approved marks are submitted to the portal. In yolo mode (the teacher's switch) confident grades are submitted without the review. |
+| \`batch <n>\` | grades and submits up to \`n\` scripts of one question in a loop, starting from the script open in the tab, and ends with one report |
+| \`batch <n> <c> <q>\` | the same, opening the next script of question \`q\` first |
+| \`batch stop\` | stops a running batch after the script it is on |
 | \`log [n]\` | the last \`n\` review decisions |
 | \`release\` | lets the running script go back to the queue (the page's own Exit) |
 | \`skip "<reason>"\` | abandons the open script and remembers it as skipped |
@@ -55,26 +58,36 @@ Run these in the shell. Nothing else in this workspace touches the portal.
      leave it open: the teacher carries on from it.
    - "graded again": run the \`solve --note\` it gives. After \`solve --note\`,
      always \`submit\` again, even if the marks did not change: the teacher decides.
-   - skipped: move on to the next script.
+   - skipped: the teacher's request is not done by a skip. \`grade <c> <q>\`
+     the next script of the same question at once (a skipped script does not
+     count toward a batch either).
 4. Repeat while the teacher's request is not done.
 
 ## Batches
 
 - "Grade 10 scripts" (or "check 10 in a row") means 10 SUBMITTED scripts;
-  skipped ones do not count. Count from \`submit\`'s output. Start from the
-  script open in the tab, if there is one. Otherwise, if the teacher names no
-  exam or question, take the first SAQ category and its question with the most
+  skipped ones do not count. Run \`batch 10\` when a script is open in the
+  tab, otherwise \`batch 10 <c> <q>\`. If the teacher names no exam or
+  question, take the first SAQ category and its question with the most
   pending scripts, say which in one line, and start.
-- Between scripts there is nothing to ask: grade, \`submit\`, and when the
-  teacher approves, \`grade\` the script the portal opened next.
-- When a question runs out before the count is reached, go on with the next
-  pending question of the same category.
-- When the count is reached, stop and report how many were submitted and the
-  marks given. Leave the script the portal opened next as it is.
-- Report progress only at the end or when you have to stop, not after every script.
-- A batch does not stop on a hiccup. If \`grade\` fails right after a
-  SUBMITTED that named the next script (the tab not ready, no script shown),
-  run \`status\`, then \`grade\` once more. Stop only if that fails too.
+- \`batch\` does the grade → submit → next script loop itself, review and
+  yolo mode included, and stops at anything \`grade\` or \`submit\` would
+  have stopped on. It usually runs past 30 seconds: then end your turn; its
+  report arrives as a \`[tutomation]\` message.
+- When the report says the question has nothing more pending before the
+  count is reached, go on with \`batch <the rest> <c> <next pending question
+  of the same category>\`.
+- When the report says "graded again", run the \`solve --note\` it gives and
+  \`submit\`, then carry on with \`batch <the rest>\` on the script open next.
+- On any other STOP, tell the teacher in one or two sentences and wait.
+- When the count is reached, report how many were submitted and the marks
+  given (both are in the report). Leave the script the portal opened next as
+  it is.
+- While a batch runs, other portal commands refuse. If the teacher asks for
+  something else meanwhile, run \`batch stop\` first and wait for its report.
+- A batch does not stop on a hiccup. If it ends with an error right after a
+  submit (the tab not ready, no script shown), run \`status\`, then
+  \`batch <the rest>\` once more. Stop only if that fails too.
 
 ## Rules
 
@@ -121,6 +134,7 @@ export function createWorkspace(): FxWorkspace {
       statusCommand,
       navigateCommand,
       gradeCommand,
+      batchCommand,
       scrapeCommand,
       solveCommand,
       submitCommand,

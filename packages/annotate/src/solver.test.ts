@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
-import { createSolver, type Canvas, type CanvasContext, type Platform } from "./solver"
+import { createSolver, firstScaleOf, type Canvas, type CanvasContext, type Platform } from "./solver"
 
 /** `fill` is every channel of every pixel the pages read back as (255 white paper, 0 a black upload fault), or that value per row. */
 function mockPlatform(fill: number | ((y: number) => number) = 255): { platform: Platform; encodedFormats: string[] } {
@@ -279,5 +279,14 @@ describe("zoom", () => {
   it("can be forced either way", () => {
     expect(tools([{ width: 800, height: 398 }], "on").tools.map((t) => t.name)).toContain("zoom")
     expect(tools([{ width: 3000, height: 4000 }], "off").tools.map((t) => t.name)).not.toContain("zoom")
+  })
+})
+
+describe("firstScaleOf", () => {
+  it("enlarges a short-answer scan, but never past FIRST_MAX_PX and never below full size", () => {
+    expect(firstScaleOf({ width: 800, height: 398 }, 2)).toBe(2)
+    expect(firstScaleOf({ width: 1200, height: 900 }, 2)).toBeCloseTo(1600 / 1200)
+    expect(firstScaleOf({ width: 3000, height: 4000 }, 2)).toBe(1)
+    expect(firstScaleOf({ width: 800, height: 398 })).toBe(1)
   })
 })

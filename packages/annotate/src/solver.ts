@@ -52,9 +52,22 @@ export interface SolverOptions {
    * (mean 0.18 from the teacher-seen grade against 0.08 with zoom, and twice by 1–2 marks), so it stays on.
    */
   zoom?: "auto" | "on" | "off"
+  /**
+   * Enlarge the pages in the first prompt up to this factor (default 2), so small writing reads without a
+   * zoom round trip; a page is never made longer than FIRST_MAX_PX. On 30 scans (800×398), two runs each:
+   * zoom calls fell from 25 to 9 in 60 solves and a solve from 12.0 s to 10.5 s, with marks as close to
+   * the live grade as two runs of the 1× prompt are to each other.
+   */
+  firstScale?: number
 }
 
-export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false, zoom: "on" }
+export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false, zoom: "on", firstScale: 2 }
+
+/** \`firstScale\` never makes a page's longer side more than this: a phone photo is already large. */
+export const FIRST_MAX_PX = 1600
+
+/** How much a page is enlarged in the first prompt: up to \`wanted\`, within FIRST_MAX_PX, never shrunk. */
+export const firstScaleOf = (page: Drawable, wanted = 1) => Math.max(1, Math.min(wanted, FIRST_MAX_PX / Math.max(page.width, page.height)))
 
 /** With `zoom: "auto"`, pages whose longer side is at most this are not zoomed. */
 export const ZOOM_MIN_PX = 1000
@@ -368,7 +381,7 @@ export function createSolver(input: {
       }
       // Nothing to grade at all: the score goes on the first page too.
       if (flat().length === pages.length) pages[0]!.fixed.push({ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 30 }, text: "0" })
-      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE), "jpeg", MODEL_JPEG_QUALITY)))
+      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE, firstScaleOf(p.image, options.firstScale)), "jpeg", MODEL_JPEG_QUALITY)))
       return [
         {
           type: "text" as const,

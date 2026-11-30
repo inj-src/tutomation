@@ -28,6 +28,12 @@ const { values: args } = parseArgs({
     only: { type: "string" },
     // Offer the zoom tool: auto (only on large pages), on, off; comma-separated to compare.
     zoom: { type: "string", default: "on" },
+    // First-prompt page scale, comma-separated to compare: 1,2
+    scale: { type: "string", default: "2" },
+    // A file listing the runs to use, one per line (e.g. the runs of an earlier A/B).
+    runs: { type: "string" },
+    // Appended to the variant's folder name, to repeat a variant without overwriting it.
+    tag: { type: "string" },
     // Only the latest n captures.
     last: { type: "string" },
     // Comma-separated models to compare, e.g. gpt-6.1-sol:low,cliproxy/gemini-4-hydrogen:high
@@ -37,7 +43,7 @@ const { values: args } = parseArgs({
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
 type Variant = SolverOptions & { model: SolverModel }
-const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}`
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${args.tag ? `_${args.tag}` : ""}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -99,6 +105,8 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
     seconds: Math.round((Date.now() - started) / 1000),
     toolCalls,
     zoomOffered: solver.zoom,
+    firstScale: variant.firstScale ?? 1,
+    outputChars: log.join("").length,
     stopReason: result.stopReason,
     error: result.error,
     usage: result.usage,
@@ -126,10 +134,13 @@ for (const spec of args.models.split(",")) {
   const model = parseSolverModel(spec)
   for (const snap of flagValues(args.snap))
     for (const previewGrid of flagValues(args["preview-grid"]))
-      for (const zoom of args.zoom.split(",").map((z) => z.trim() as Variant["zoom"])) variants.push({ snap, previewGrid, zoom, model })
+      for (const zoom of args.zoom.split(",").map((z) => z.trim() as Variant["zoom"]))
+        for (const firstScale of args.scale.split(",").map(Number)) variants.push({ snap, previewGrid, zoom, firstScale, model })
 }
 
-for (const run of args.last ? [...byScript.values()].slice(-Number(args.last)) : byScript.values()) {
+const listed = args.runs ? new Set((await readFile(args.runs, "utf8")).split("\n").map((l) => l.trim()).filter(Boolean)) : null
+const chosen = listed ? [...byScript.values()].filter((run) => listed.has(run)) : args.last ? [...byScript.values()].slice(-Number(args.last)) : [...byScript.values()]
+for (const run of chosen) {
   const { maxScore, flow } = JSON.parse(await readFile(join(RUNS, run, "metadata.json"), "utf8")) as { maxScore: number; flow?: ScriptFlow }
   const results = await Promise.allSettled(variants.map((v) => solve(run, maxScore, v, flow)))
   for (const [i, r] of results.entries()) {

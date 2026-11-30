@@ -4,6 +4,7 @@ import { createOpenAIOAuthTransport, type OpenAIOAuthSession } from "@openai-oau
 type JSONValue = null | string | number | boolean | JSONValue[] | { [key: string]: JSONValue }
 
 import { activity } from "./activity"
+import { trimPrompt } from "./driver-context"
 import { driverBusy } from "./driver-inbox"
 import { logDriver } from "./driver-link"
 import { freshCredentials } from "./chatgpt-auth"
@@ -80,7 +81,8 @@ async function languageModel(request: Request) {
   try {
     result = await provider(modelId).doStream({
       // The gateway JSON carries image data URLs as strings; the provider wants URL objects.
-      prompt: body.prompt.map((message) => ({
+      // Old batch turns are left out (driver-context.ts), so a long batch costs no more per request than a short one.
+      prompt: trimPrompt(body.prompt).map((message) => ({
         ...message,
         content: Array.isArray(message.content)
           ? message.content.map((part: Part) =>

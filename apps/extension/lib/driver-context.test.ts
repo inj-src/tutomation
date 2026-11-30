@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { DROP_STEP, KEEP_TURNS, trimPrompt, type PromptMessage } from "./driver-context"
+import { CUT_STEPS, DROP_STEP, KEEP_STEPS, KEEP_TURNS, trimPrompt, type PromptMessage } from "./driver-context"
 
 const system: PromptMessage = { role: "system", content: "You are fx." }
 const user = (text: string): PromptMessage => ({ role: "user", content: [{ type: "text", text }] })
@@ -66,5 +66,31 @@ describe("the driver's prompt", () => {
     const first = KEEP_TURNS + DROP_STEP * 3 - 1 // the turn count right after a cut, counting the teacher's
     for (let n = first; n < first + DROP_STEP - 1; n++) expect(at(n + 1)).toBe(at(first))
     expect(at(first + DROP_STEP)).not.toBe(at(first))
+  })
+
+  it("leaves out old tool steps when a yolo batch runs inside one turn", () => {
+    const prompt = [system, user("grade u2-q4, at most 1000 scripts")]
+    for (let i = 0; i < 300; i++) prompt.push(call(`s${i}`), result(`s${i}`))
+    prompt.push(reply("300 U2-Q4 submissions are confirmed."))
+    const trimmed = trimPrompt(prompt)
+    const calls = trimmed.filter((m) => m.role === "assistant" && JSON.stringify(m.content).includes("tool-call"))
+    expect(calls.length).toBeGreaterThanOrEqual(KEEP_STEPS)
+    expect(calls.length).toBeLessThan(KEEP_STEPS + CUT_STEPS)
+    expect(JSON.stringify(trimmed)).toContain('"s299"')
+    expect(texts(trimmed)).toContain("grade u2-q4, at most 1000 scripts")
+    expect(texts(trimmed)).toContain("300 U2-Q4 submissions are confirmed.")
+    const ids = (type: string) => trimmed.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((p) => p.type === type).map((p) => p.toolCallId)
+    expect(ids("tool-call").sort()).toEqual(ids("tool-result").sort())
+  })
+
+  it("cuts steps in a long turn only every few steps", () => {
+    const at = (n: number) => {
+      const prompt = [system, user("grade u2-q4")]
+      for (let i = 0; i < n; i++) prompt.push(call(`s${i}`), result(`s${i}`))
+      return JSON.stringify(trimPrompt(prompt).slice(0, 6))
+    }
+    const first = KEEP_STEPS + CUT_STEPS * 2
+    for (let n = first + 1; n < first + CUT_STEPS; n++) expect(at(n)).toBe(at(first))
+    expect(at(first + CUT_STEPS)).not.toBe(at(first))
   })
 })

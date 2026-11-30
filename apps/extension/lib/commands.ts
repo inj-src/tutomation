@@ -8,6 +8,7 @@ import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
 import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
+import { LIMIT_MAX_WAIT_MS, LIMIT_RETRY_MS, ModelLimitError } from "./model-limits"
 import { yoloMode } from "./settings"
 import { keepRun } from "./runs"
 import { solveScript, toBase64, type SolveMetrics } from "./solve"
@@ -991,6 +992,33 @@ export const batchCommand = guarded("batch", async (args, fs) => {
   )
 })
 
+/**
+ * At the ChatGPT plan's usage limit a batch does not stop: it waits for the reset the server gave (or
+ * LIMIT_RETRY_MS) with the script still open, then grades it, so an overnight batch carries on by itself.
+ * The script stays held meanwhile, as it would at a STOP. After LIMIT_MAX_WAIT_MS in all it gives up.
+ */
+async function solveThroughLimit(solve: () => Promise<Result>, signal: AbortSignal, waited: { ms: number; times: number }): Promise<Result | "stopped"> {
+  for (;;) {
+    try {
+      return await solve()
+    } catch (error) {
+      if (!(error instanceof ModelLimitError) || waited.ms >= LIMIT_MAX_WAIT_MS) throw error
+      const until = Math.max(Date.now() + 60_000, (error.resetAt ?? Date.now() + LIMIT_RETRY_MS) + 30_000)
+      const ms = Math.min(until - Date.now(), LIMIT_MAX_WAIT_MS - waited.ms)
+      waited.times++
+      activity.set(`batch: at the ChatGPT usage limit, trying again at ${new Date(Date.now() + ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`)
+      const started = Date.now()
+      // Wake early for `batch stop` (checked each 5 s) or the job's abort.
+      while (Date.now() - started < ms && !batch.stopAsked) {
+        signal.throwIfAborted()
+        await new Promise((r) => setTimeout(r, Math.min(5_000, ms - (Date.now() - started))))
+      }
+      waited.ms += Date.now() - started
+      if (batch.stopAsked) return "stopped"
+    }
+  }
+}
+
 /** How a batch's marks read in its report: "0 ×3, 1.5 ×2". */
 const tally = (marks: number[]) =>
   [...new Set(marks)]
@@ -1003,6 +1031,8 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
   const started = Date.now()
   lastSubmitAt = started
   const marks: number[] = []
+  // Time spent waiting out the ChatGPT plan's usage limit, in all.
+  const waited = { ms: 0, times: 0 }
   const unconfirmedBefore = state.unconfirmed.length
   let question = ""
   // Why the loop ended, in the words `grade` or `submit` would have used.
@@ -1029,14 +1059,24 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
           break
         }
         expectId = opened.evaluation.id
+      } else if (!first && state.open) {
+        // Submit & Next just read this script from the loaded tab, and the submit before it checked the lock.
+        expectId = state.open.evaluation.id
       } else {
         expectId = (await settledOpen(tab.id)).id
       }
-      const { evaluation, dir } = await scrapeOpenTab(tab.id, fs, false, expectId)
+      const { evaluation, dir } = await scrapeOpenTab(tab.id, fs, false, expectId).catch(async () =>
+        // The tab was not ready after all: wait for it, as a fresh start would.
+        scrapeOpenTab(tab.id, fs, false, (await settledOpen(tab.id)).id),
+      )
       question ||= await nameOf(evaluation.key, tab.id)
       const open = { evaluation, dir, tabId: tab.id }
       if (!(await savedSolution(fs, dir))) {
-        const solved = await runSolve({ open, note: undefined, fs, signal })
+        const solved = await solveThroughLimit(() => runSolve({ open, note: undefined, fs, signal }), signal, waited)
+        if (solved === "stopped") {
+          ending = [`Stopped as asked while waiting for the usage limit. Script ${evaluation.id} is still open, not graded: \`grade\` grades it.`]
+          break
+        }
         if (solved.exitCode !== 0 || /\bSTOP:/.test(solved.stdout)) {
           ending = [(solved.stdout + solved.stderr).trim()]
           break
@@ -1050,7 +1090,9 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
         ending = [`STOP: script ${evaluation.id} was already sent to the portal; it is never sent twice. Tell the teacher.`]
         break
       }
-      await confirmOpen(open)
+      // A review is the teacher's time: only ask for one on a script the account still runs. In yolo mode
+      // the submit itself checks that, a moment later.
+      if (!(await yoloMode())) await confirmOpen(open)
       const before = state.submitted
       const result = await runSubmit({ open, fs, signal, via: "batch" })
       if (state.submitted > before) {
@@ -1081,6 +1123,7 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
   return ok([
     `BATCH ENDED: ${batch.submitted} of ${count} submitted${question ? ` (${question})` : ""} in ${took}${batch.submitted ? `, ${Math.round(seconds / batch.submitted)}s per script` : ""}. Submitted this session: ${state.submitted}.`,
     ...(marks.length ? [`Marks given: ${tally(marks)}.`] : []),
+    ...(waited.times ? [`Waited ${Math.round(waited.ms / 60_000)} min at the ChatGPT usage limit (${waited.times} time(s)).`] : []),
     ...(unconfirmed.length ? [`NOT CONFIRMED (never sent again; name these in your report): ${unconfirmed.join(", ")}.`] : []),
     ...ending,
   ])

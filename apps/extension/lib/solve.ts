@@ -1,4 +1,4 @@
-import { createSolver, DEFAULT_SOLVER_OPTIONS, solverModelName, solverProvider, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
+import { createSolver, DEFAULT_SOLVER_OPTIONS, firstScaleOf, solverModelName, solverProvider, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
@@ -64,6 +64,8 @@ export interface SolveOutput {
 export interface SolveMetrics {
   model: string
   zoomOffered: boolean
+  /** How much the pages were enlarged in the first prompt (see the solver's \`firstScale\`). */
+  firstScale: number[]
   /** The pages as sent: pixel size and file bytes. */
   pages: { width: number; height: number; bytes: number }[]
   referenceBytes: number
@@ -95,8 +97,10 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   // A model call that never starts answering (the plan's usage limit) ends the solve with the reason.
   const stuck = new AbortController()
   let stuckWhy: string | null = null
-  const giveUp = (why: string) => {
+  let resetAt: number | undefined
+  const giveUp = (why: string, at?: number) => {
     stuckWhy ??= why
+    resetAt ??= at
     stuck.abort()
   }
   // The teacher's pick in the side panel (default gpt-6.1-terra medium); a change applies from the next script.
@@ -106,6 +110,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const metrics: SolveMetrics = {
     model: solverModelName(model),
     zoomOffered: solver.zoom,
+    firstScale: images.map((image) => firstScaleOf(image, DEFAULT_SOLVER_OPTIONS.firstScale)),
     pages: images.map((image, i) => ({ width: image.width, height: image.height, bytes: input.pages[i]!.bytes.length })),
     referenceBytes: input.reference.bytes.length,
     calls: [],
@@ -124,7 +129,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     tools: solver.tools,
     fetch: (request, init) =>
       limitedFetch(request, init).catch((error: unknown) => {
-        if (error instanceof ModelLimitError) giveUp(error.message)
+        if (error instanceof ModelLimitError) giveUp(error.message, error.resetAt)
         throw error
       }),
     hooks: {
@@ -185,12 +190,12 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
       }
     } catch (error) {
       // Ending the turn after `finish` is expected; anything else is a real failure.
-      if (!solver.result()) throw stuckWhy ? new ModelLimitError(stuckWhy) : error
+      if (!solver.result()) throw stuckWhy ? new ModelLimitError(stuckWhy, resetAt) : error
     }
     const ended = await turn.result.catch((error: unknown) => ({ stopReason: "error", error: { message: String(error) }, usage: undefined }))
     const result = solver.result()
     if (!result) {
-      if (stuckWhy) throw new ModelLimitError(stuckWhy)
+      if (stuckWhy) throw new ModelLimitError(stuckWhy, resetAt)
       throw new Error(`The solver stopped without finishing (${ended.stopReason}${ended.error ? `: ${ended.error.message}` : ""}).`)
     }
     const rendering = Date.now()

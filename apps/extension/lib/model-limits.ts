@@ -14,10 +14,17 @@ const SHORT_RETRY_S = 30
 
 export class ModelLimitError extends Error {
   override name = "ModelLimitError"
+  /** When the server says the limit resets (epoch ms), if it said. */
+  constructor(
+    message: string,
+    readonly resetAt?: number,
+  ) {
+    super(message)
+  }
 }
 
 /** The server's own words for a refused request, e.g. "You've hit your usage limit ... try again at 8:40 AM." */
-async function limitMessage(response: Response) {
+async function limitError(response: Response) {
   const text = await response.text().catch(() => "")
   let said = text
   let resetsIn: number | undefined
@@ -29,7 +36,10 @@ async function limitMessage(response: Response) {
     // Not JSON: the text as it came.
   }
   const reset = resetsIn ? ` It resets at ${new Date(Date.now() + resetsIn * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : ""
-  return `ChatGPT refused the request (HTTP ${response.status}): ${said.replace(/\s+/g, " ").trim().slice(0, 300) || "no reason given"}.${reset}`
+  return new ModelLimitError(
+    `ChatGPT refused the request (HTTP ${response.status}): ${said.replace(/\s+/g, " ").trim().slice(0, 300) || "no reason given"}.${reset}`,
+    resetsIn ? Date.now() + resetsIn * 1000 : undefined,
+  )
 }
 
 /** A `fetch` that turns a usage-limit or long rate-limit answer into an immediate `ModelLimitError`. */
@@ -39,9 +49,14 @@ export function failFastFetch(base: typeof fetch = (...args) => fetch(...args)):
     if (response.status !== 429) return response
     const retryAfter = Number(response.headers.get("retry-after"))
     if (Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= SHORT_RETRY_S) return response
-    throw new ModelLimitError(await limitMessage(response))
+    throw await limitError(response)
   }
 }
 
 /** Said when a model call started no answer in time. */
 export const NO_REPLY = `The model did not start answering within ${MODEL_REPLY_MS / 60_000} minutes; the ChatGPT plan's usage limit is the usual cause.`
+
+/** How long a batch waits at the limit when the server gave no reset time, before it tries again. */
+export const LIMIT_RETRY_MS = 10 * 60_000
+/** A batch gives up waiting for the limit after this long in all. */
+export const LIMIT_MAX_WAIT_MS = 6 * 60 * 60_000

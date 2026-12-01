@@ -28,6 +28,8 @@ export interface KeptRun {
   maxMarks: number
   savedAt: string
   reference: KeptFile
+  /** The question's and sample answer's own images, and where each sits on the reference. */
+  figures?: (KeptFile & { rect: { x: number; y: number; width: number; height: number }; src: string; source: string })[]
   pages: KeptFile[]
   /** solution.json and the annotated pages, as the workspace wrote them. */
   outputs: KeptFile[]
@@ -60,8 +62,10 @@ export async function keepRun(run: Omit<KeptRun, "savedAt">) {
 async function sendToDisk(run: KeptRun) {
   const form = new FormData()
   const file = (f: KeptFile) => new File([f.bytes as Uint8Array<ArrayBuffer>], f.name)
-  form.append("run", JSON.stringify({ id: run.id, entry: run.entry, flow: run.flow, maxMarks: run.maxMarks, savedAt: run.savedAt }))
+  const figures = (run.figures ?? []).map(({ rect, src, source }) => ({ rect, src, source }))
+  form.append("run", JSON.stringify({ id: run.id, entry: run.entry, flow: run.flow, maxMarks: run.maxMarks, savedAt: run.savedAt, figures }))
   form.append("reference", file(run.reference))
+  for (const figure of run.figures ?? []) form.append("figure", file(figure))
   for (const page of run.pages) form.append("page", file(page))
   for (const output of run.outputs) form.append("output", file(output))
   try {

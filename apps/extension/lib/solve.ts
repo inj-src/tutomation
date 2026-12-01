@@ -42,6 +42,8 @@ export interface SolveInput {
   flow: Flow
   maxMarks: number
   reference: { bytes: Uint8Array; mimeType: string }
+  /** The question's and sample answer's own images, and where each sits on `reference` (its pixels). */
+  figures?: { bytes: Uint8Array; mimeType: string; rect: { x: number; y: number; width: number; height: number } }[]
   pages: { bytes: Uint8Array; mimeType: string }[]
   note?: string
   signal?: AbortSignal
@@ -93,8 +95,9 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   if (input.pages.length > MAX_PAGES) throw new Error(`The script has ${input.pages.length} pages; the solver takes at most ${MAX_PAGES}.`)
   const decode = (file: { bytes: Uint8Array; mimeType: string }) => createImageBitmap(new Blob([file.bytes as BlobPart], { type: file.mimeType }))
   const images = await Promise.all(input.pages.map(decode))
-  // Decoded too, so the solver can copy a figure from the sample answer onto the page.
+  // Decoded too, so the solver can label the sample answer's images on it and copy one onto the page.
   const reference = await decode(input.reference)
+  const figures = await Promise.all((input.figures ?? []).map(async (f) => ({ image: await decode(f), rect: f.rect })))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
   // A model call that never starts answering (the plan's usage limit) ends the solve with the reason.
@@ -108,7 +111,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   }
   // The teacher's pick in the side panel (default gpt-6.1-terra medium); a change applies from the next script.
   const model = await solverModel()
-  const solver = createSolver({ platform, pages: images, reference, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
+  const solver = createSolver({ platform, pages: images, reference, figures, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const started = Date.now()
   const metrics: SolveMetrics = {
     model: solverModelName(model),

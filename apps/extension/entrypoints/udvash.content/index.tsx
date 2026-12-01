@@ -15,6 +15,7 @@ import {
   type Flow,
   type PageKind,
   type Rect,
+  type ReferenceImage,
   type Replies,
   type Reply,
   type Request,
@@ -323,7 +324,7 @@ async function readEvaluation(includeReference = true): Promise<Evaluation> {
     evaluationStartTime: field("EvaluationStartTime"),
     totalPendingCount: Number(field("TotalPendingCount")),
     imageUrls,
-    referenceRect: includeReference ? await showReference() : null,
+    ...(includeReference ? await showReference() : { referenceRect: null, referenceImages: [] }),
     redirectMsg: new URLSearchParams(location.search).get("redirectMsg"),
   }
 }
@@ -344,11 +345,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  * waits for images and layout to settle, hides overlapping chrome, and returns
  * the question + sample answer area in document pixels.
  */
-async function showReference(): Promise<Rect | null> {
+/** Smaller than this (CSS pixels) is an icon or a bullet, not a figure. */
+const MIN_FIGURE_PX = 24
+
+async function showReference(): Promise<{ referenceRect: Rect | null; referenceImages: ReferenceImage[] }> {
   const button = document.querySelector<HTMLElement>("#SampleAns")
   const header = button?.closest("thead") ?? button?.closest("table")
   const answer = document.querySelector<HTMLElement>("#toggleCE")
-  if (!header) return null
+  if (!header) return { referenceRect: null, referenceImages: [] }
   hideReference()
   let clicked = false
   const prevDisplay = answer?.style.display ?? ""
@@ -397,5 +401,14 @@ async function showReference(): Promise<Rect | null> {
     shownReference.hidden.push({ el, visibility: el.style.visibility })
     el.style.visibility = "hidden"
   }
-  return rect
+  // The question's and sample answer's own images (drawings, diagrams): the solver can copy one onto the script.
+  const referenceImages = parts.flatMap((part) =>
+    [...part.querySelectorAll("img")].flatMap((img) => {
+      const r = inDocument(img.getBoundingClientRect())
+      const src = img.currentSrc || img.src
+      if (!src || r.right - r.x < MIN_FIGURE_PX || r.bottom - r.y < MIN_FIGURE_PX || getComputedStyle(img).visibility === "hidden") return []
+      return [{ src, rect: { x: r.x - rect.x, y: r.y - rect.y, width: r.right - r.x, height: r.bottom - r.y } }]
+    }),
+  )
+  return { referenceRect: rect, referenceImages }
 }

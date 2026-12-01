@@ -264,27 +264,34 @@ describe("createSolver", () => {
   it("copies a figure from the sample answer, in red, next to the drawing", async () => {
     const score = { kind: "score", box: { x1: 3, y1: 2, x2: 98, y2: 90 }, text: "1" }
     const drawing = { x1: 10, y1: 40, x2: 30, y2: 70 }
-    // Without the decoded sample answer there is nothing to copy from, and the instructions leave figures out.
-    const plain = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }] })
-    await plain.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    // A sample answer with no images: nothing to copy, and the instructions leave figures out.
+    const plain = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }], reference: { width: 820, height: 560 }, figures: [] })
     expect(plain.instructions).not.toContain("- figure:")
+    const first = await plain.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    expect(first[1]).toMatchObject({ data: "REF" })
     const without = plain.tools.find((t) => t.name === "annotate")!
-    expect(String(await without.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 20, y2: 60 } }] } as never))).toContain("describe the drawing in a comment")
+    expect(String(await without.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, figure: 1 }] } as never))).toContain("describe the drawing in a comment")
 
-    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }], reference: { width: 820, height: 560 } })
+    // Two images in the sample answer: F2 is a 100 × 90 orbital, its file at 4× (a sharp original).
+    const figures = [
+      { image: { width: 300, height: 40 }, rect: { x: 10, y: 20, width: 300, height: 40 } },
+      { image: { width: 400, height: 360 }, rect: { x: 30, y: 200, width: 100, height: 90 } },
+    ]
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }], reference: { width: 820, height: 560 }, figures })
     expect(solver.instructions).toContain("- figure:")
     const prompt = await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
-    // Image 1 is shown with its own grid, re-encoded, not the bytes as given.
+    // Image 1 is shown with the images labelled, re-encoded, not the bytes as given.
+    expect(prompt[0]).toMatchObject({ text: expect.stringContaining("labelled F1, F2") })
     expect(prompt[1]).toMatchObject({ type: "image", mimeType: "image/png" })
     expect(prompt[1]).not.toMatchObject({ data: "REF" })
     const annotate = solver.tools.find((t) => t.name === "annotate")!
-    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing }] } as never))).toContain("A figure needs `from`")
-    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 120, y2: 60 } }] } as never))).toMatch(/^Error: nothing was placed/)
-    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 20, y2: 60 } }] } as never))).toMatch(/^Page 1/)
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing }] } as never))).toContain("F1, F2")
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, figure: 3 }] } as never))).toMatch(/^Error: nothing was placed/)
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, figure: 2 }] } as never))).toMatch(/^Page 1/)
     const figure = solver.rendered()[0]!.placed.find((p) => p.mark.kind === "figure")!
-    // 147 × 128 px of sample answer (the box and 1.5 units round it), its longer side 1.6× on an 800-px page.
-    expect(figure.figure).toMatchObject({ width: 235, height: 205 })
-    expect(figure.textBox!.x2 - figure.textBox!.x1).toBe(235)
+    // Sized by how it is shown in the sample answer (100 × 90), its longer side 1.6× on an 800-px page.
+    expect(figure.figure).toMatchObject({ width: 160, height: 144 })
+    expect(figure.textBox!.x2 - figure.textBox!.x1).toBe(160)
   })
 
   it("never lets a comment that cannot be typeset through", async () => {

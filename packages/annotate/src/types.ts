@@ -34,8 +34,8 @@ export interface Mark {
   text?: string
   /** For `comment`: the next line of working, written on the blank paper below `box` from its left edge, where the student stopped. */
   next?: boolean
-  /** For `figure`: the drawing to copy, as a box on the question and sample answer image, in its own 0–100 units. */
-  from?: GridBox
+  /** For `figure`: which image of the question and sample answer to copy, 1 for F1. */
+  figure?: number
 }
 
 /** The subset of the 2D canvas API the renderer uses, so browser and Node canvases both fit. */

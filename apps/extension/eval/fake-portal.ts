@@ -234,6 +234,7 @@ export class FakePortal {
       totalPendingCount: this.pending(c, e),
       imageUrls: [`https://ums-public-saq.s3-ap-southeast-1.amazonaws.com/x/${live.script.id}-1.jpg`],
       referenceRect: { x: 0, y: 0, width: 40, height: 20 },
+      referenceImages: [],
       redirectMsg: new URL(this.url).searchParams.get("redirectMsg"),
     }
   }

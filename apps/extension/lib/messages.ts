@@ -39,6 +39,12 @@ export interface Rect {
   height: number
 }
 
+/** An image in the question and sample answer: its address, and where it sits within `referenceRect` (CSS pixels). */
+export interface ReferenceImage {
+  src: string
+  rect: Rect
+}
+
 /** What an open evaluation page says about its script. */
 export interface Evaluation {
   flow: Flow
@@ -51,6 +57,8 @@ export interface Evaluation {
   imageUrls: string[]
   /** Where the question and sample answer are, in document pixels, with the sample answer shown. */
   referenceRect: Rect | null
+  /** The images in the question and sample answer (figures the solver can copy), with the reference. */
+  referenceImages: ReferenceImage[]
   redirectMsg: string | null
 }
 

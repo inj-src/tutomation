@@ -4,7 +4,8 @@
  * in the capture format the solver prototype reads:
  *
  *   runs/<time>-exam-<exam>-script-<id>/
- *     metadata.json, reference.png, student-script-original-N.jpg,
+ *     metadata.json, reference.png, reference-figure-N.png (the sample answer's own images),
+ *     student-script-original-N.jpg,
  *     extension/solution.json, extension/annotated-N.jpg
  *
  * It is also the driver link: the dev side panel logs what the driver runs and
@@ -32,6 +33,8 @@ interface RunInfo {
   flow: string
   maxMarks: number
   savedAt: string
+  /** Where each figure file sits on the reference, in its pixels, and where it came from. */
+  figures?: { rect: { x: number; y: number; width: number; height: number }; src: string; source: string }[]
 }
 
 const SAFE_ID = /^[\w-]{1,64}$/
@@ -69,7 +72,8 @@ export function createRunsApp(dir: string) {
     const [reference] = files(body.reference)
     const pages = files(body.page)
     const outputs = files(body.output)
-    const named = [reference, ...pages, ...outputs]
+    const figures = files(body.figure)
+    const named = [reference, ...pages, ...outputs, ...figures]
     if (!reference || !pages.length) return c.json({ error: "A run needs its reference and at least one page." }, 400)
     if (named.some((f) => !f || !SAFE_NAME.test(f.name))) return c.json({ error: "Bad file name." }, 400)
 
@@ -80,11 +84,18 @@ export function createRunsApp(dir: string) {
     const write = async (name: string, file: File) => writeFile(join(folder, name), new Uint8Array(await file.arrayBuffer()))
     await write(`reference${extension(reference.name)}`, reference)
     await Promise.all(pages.map((page, i) => write(`student-script-original-${i + 1}${extension(page.name)}`, page)))
+    const figureFiles = await Promise.all(
+      figures.map(async (figure, i) => {
+        const name = `reference-figure-${i + 1}${extension(figure.name)}`
+        await write(name, figure)
+        return { file: name, ...run.figures?.[i] }
+      }),
+    )
     await Promise.all(outputs.map((output) => write(`extension/${output.name}`, output)))
 
     const solution = outputs.find((o) => o.name === "solution.json")
     const score = solution ? ((JSON.parse(await solution.text()) as { result?: { marks?: number } }).result?.marks ?? null) : null
-    const metadata = { source: "extension", flow: run.flow, evaluationKey: run.entry, maxScore: run.maxMarks, score, savedAt: run.savedAt }
+    const metadata = { source: "extension", flow: run.flow, evaluationKey: run.entry, maxScore: run.maxMarks, score, savedAt: run.savedAt, ...(figureFiles.length ? { figures: figureFiles } : {}) }
     await writeFile(join(folder, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
     return c.json({ folder })
   })

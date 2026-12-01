@@ -77,14 +77,14 @@ FIGURE_POINT- Never a vague label ("অসম্পূর্ণ", "ভুল", "
 - flags: any of "blank", "unreadable", "wrong-question", "not-handwritten", "irrelevant", "partial-pages", "needs-human"; empty when none apply.
 `.trim()
 
-const FIGURE_MARK = `- figure: the sample answer's own drawing, copied in red next to a drawing the student got wrong or left out (a diagram, graph, structure, orbital, apparatus, circuit or ray diagram). Box = the student's drawing, or where it should have been; \`from\` = the box of that drawing on image 1, in image 1's own grid units: the drawing and its labels only, not the text around it. It is placed in blank space next to the box, like a comment.
+const FIGURE_MARK = `- figure: the sample answer's own drawing, copied in red next to a drawing the student got wrong or left out (a diagram, graph, structure, orbital, apparatus, circuit or ray diagram). Box = the student's drawing, or where it should have been; \`figure\` = the number of the image on image 1, which are labelled F1, F2, ... in blue at their top-left corners (give 2 for F2). It is placed in blank space next to the box, like a comment.
 `
-const FIGURE_POINT = `  - Wrong or missing drawing: when the question asks for a drawing and image 1 has it, a \`figure\` copied from image 1, instead of describing the drawing in words. The figure beside the drawing already says it is wrong: do not also ring the whole drawing; circle only a wrong label or part, if there is one. Never for a drawing the student got right, and never when image 1 has no such drawing.
+const FIGURE_POINT = `  - Wrong or missing drawing: when the question asks for a drawing and one of image 1's labelled images is it, a \`figure\` copied from it, instead of describing the drawing in words. The figure beside the drawing already says it is wrong: do not also ring the whole drawing; circle only a wrong label or part, if there is one. Never for a drawing the student got right, and never an image that is not the drawing asked for (an equation or table printed as an image).
 `
 
 /**
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
- * and its batching tip are left out; without `figures` (no decoded sample answer to copy from), the figure mark.
+ * and its batching tip are left out; without `figures` (the sample answer has no images), the figure mark.
  */
 export function solverInstructions({ zoom, figures = false }: { zoom: boolean; figures?: boolean }) {
   const text = INSTRUCTIONS.replace("FIGURE_MARK", figures ? FIGURE_MARK : "").replace("FIGURE_POINT", figures ? FIGURE_POINT : "")

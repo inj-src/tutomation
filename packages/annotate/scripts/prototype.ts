@@ -15,7 +15,7 @@ import { createFxAgent } from "libfx/node"
 
 import { parseSolverModel, solverModelName, solverProvider, type SolverModel } from "../src/models"
 import type { ScriptFlow } from "../src/rules"
-import { createSolver, type Canvas, type Platform, type SolverOptions } from "../src/solver"
+import { createSolver, type Canvas, type Platform, type ReferenceFigure, type SolverOptions } from "../src/solver"
 import { cliproxyKey } from "./cliproxy-auth"
 import { loadCodexCredentials, saveCodexCredentials } from "./codex-auth"
 
@@ -58,7 +58,10 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
-  const solver = createSolver({ platform, pages: images, reference: await loadImage(join(dir, "reference.png")), options: variant, onFinish: () => finished.abort() })
+  // The sample answer's own images, as the extension saved them (runs from before have none).
+  const { figures: saved = [] } = JSON.parse(await readFile(join(dir, "metadata.json"), "utf8")) as { figures?: { file: string; rect: ReferenceFigure["rect"] }[] }
+  const figures = await Promise.all(saved.map(async (f) => ({ image: await loadImage(join(dir, f.file)), rect: f.rect })))
+  const solver = createSolver({ platform, pages: images, reference: await loadImage(join(dir, "reference.png")), figures, options: variant, onFinish: () => finished.abort() })
   const reference = (await readFile(join(dir, "reference.png"))).toString("base64")
   const log: string[] = [`# ${run} — ${variantName(variant)}\n`]
 

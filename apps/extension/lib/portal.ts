@@ -1,4 +1,4 @@
-import type { Rect, Replies, Reply, Request } from "./messages"
+import type { Rect, ReferenceImage, Replies, Reply, Request } from "./messages"
 
 export const PORTAL = "https://teacher.udvash-unmesh.com"
 
@@ -113,4 +113,51 @@ export async function download(url: string) {
   if (!response.ok) throw new Error(`Could not download a script image (${response.status}).`)
   const mimeType = response.headers.get("content-type")?.split(";")[0] ?? "image/jpeg"
   return { bytes: new Uint8Array(await response.arrayBuffer()), mimeType }
+}
+
+/** An image of the question and sample answer, ready for the solver to copy onto a script. */
+export interface ReferenceFigureFile {
+  bytes: Uint8Array
+  mimeType: string
+  /** Where it sits on the reference photo, in the photo's pixels (the page's CSS pixels). */
+  rect: Rect
+  /** Its address, shortened (a data URL can be megabytes). */
+  src: string
+  /** "download": the original file. "screenshot": cut from the reference photo, because the download failed (`error`). */
+  source: "download" | "screenshot"
+  error?: string
+}
+
+/**
+ * Fetches each image of the question and sample answer at its own resolution. One that cannot be
+ * fetched or decoded (another site that refuses the extension, an SVG) is cut from the reference photo
+ * at exactly its place on the page instead: softer, but still that image and nothing around it.
+ */
+export async function referenceFigures(images: ReferenceImage[], reference: Uint8Array): Promise<ReferenceFigureFile[]> {
+  let photo: Promise<ImageBitmap> | undefined
+  return Promise.all(
+    images.map(async ({ src, rect }) => {
+      const short = src.length > 160 ? `${src.slice(0, 160)}…` : src
+      try {
+        const response = await fetch(src, { signal: AbortSignal.timeout(10_000) })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const blob = await response.blob()
+        if (!blob.type.startsWith("image/") || blob.type === "image/svg+xml") throw new Error(`not a bitmap image (${blob.type || "no type"})`)
+        // It has to decode here too, or the solver could not draw it.
+        ;(await createImageBitmap(blob)).close()
+        return { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: blob.type, rect, src: short, source: "download" as const }
+      } catch (error) {
+        photo ??= createImageBitmap(new Blob([reference as BlobPart], { type: "image/png" }))
+        const shot = await photo
+        const x = Math.max(0, Math.floor(rect.x))
+        const y = Math.max(0, Math.floor(rect.y))
+        const width = Math.max(1, Math.min(shot.width - x, Math.ceil(rect.width)))
+        const height = Math.max(1, Math.min(shot.height - y, Math.ceil(rect.height)))
+        const canvas = new OffscreenCanvas(width, height)
+        canvas.getContext("2d")!.drawImage(shot, x, y, width, height, 0, 0, width, height)
+        const blob = await canvas.convertToBlob({ type: "image/png" })
+        return { bytes: new Uint8Array(await blob.arrayBuffer()), mimeType: "image/png", rect, src: short, source: "screenshot" as const, error: error instanceof Error ? error.message : String(error) }
+      }
+    }),
+  )
 }

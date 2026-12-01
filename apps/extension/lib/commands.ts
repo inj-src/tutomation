@@ -1,8 +1,8 @@
 import { defineCommand } from "just-bash/browser"
 import { REJECTIONS } from "@repo/annotate"
 
-import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
-import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating } from "./portal"
+import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Rect, type Running } from "./messages"
+import { ask, captureRegion, download, goTo, portalTab, PORTAL, referenceFigures, whileNavigating, type ReferenceFigureFile } from "./portal"
 import { activity } from "./activity"
 import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
@@ -38,7 +38,8 @@ const state = {
   /** Scripts whose submit the portal did not confirm in yolo mode, left for the teacher to check. */
   unconfirmed: [] as string[],
   /** Question + sample answer PNG cached by stable `evaluation.key`, so scripts 2..N skip scroll-capture. */
-  references: new Map<string, Uint8Array>(),
+  /** Per question: the photo of the question and sample answer, and its own images (figures to copy). */
+  references: new Map<string, { photo: Uint8Array; figures: ReferenceFigureFile[] }>(),
 }
 
 /**
@@ -361,7 +362,9 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
   if (expectId && meta.id !== expectId) throw new Error(`The tab switched to script ${meta.id} while script ${expectId} was being opened. Run the command again.`)
   if (!meta.imageUrls.length) throw new Error("The open script has no student images.")
 
-  let reference = refreshReference ? null : (state.references.get(meta.key) ?? null)
+  const cached = refreshReference ? undefined : state.references.get(meta.key)
+  let reference = cached?.photo ?? null
+  let figures = cached?.figures ?? []
   let referenceCached = reference !== null
   // Start downloading student pages in parallel with any reference screenshot capture.
   const downloadsPromise = Promise.all(meta.imageUrls.map((url) => download(url)))
@@ -374,10 +377,11 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
       await ask(tabId, { type: "hide-reference" })
     }
     if (!reference) throw new Error("Could not find the question and sample answer on the page.")
+    figures = await referenceFigures(withRef.referenceImages ?? [], reference)
     // The photo takes a few seconds of scrolling: it is only kept if the page did not change under it.
     const after = await ask(tabId, { type: "read-evaluation", includeReference: false })
     if (after.id !== meta.id) throw new Error(`The tab switched to script ${after.id} during the scrape. Run the command again.`)
-    state.references.set(meta.key, reference)
+    state.references.set(meta.key, { photo: reference, figures })
     referenceCached = false
   }
   const downloaded = await downloadsPromise
@@ -385,6 +389,13 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
   const dir = `/run/${meta.id}`
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(`${dir}/reference.png`, reference)
+  const figureFiles = await Promise.all(
+    figures.map(async (figure, i) => {
+      const path = `${dir}/figure-${i + 1}.${figure.mimeType === "image/png" ? "png" : figure.mimeType === "image/gif" ? "gif" : figure.mimeType === "image/webp" ? "webp" : "jpg"}`
+      await fs.writeFile(path, figure.bytes)
+      return { path, rect: figure.rect, src: figure.src, source: figure.source, ...(figure.error ? { error: figure.error } : {}) }
+    }),
+  )
   const pages: string[] = []
   await Promise.all(
     downloaded.map(async (image, i) => {
@@ -404,6 +415,8 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
         maxMarks: meta.marksPerQuestion,
         startedAt: meta.evaluationStartTime,
         reference: `${dir}/reference.png`,
+        // The question's and sample answer's own images, where they sit on reference.png, for the solver to copy.
+        figures: figureFiles,
         pages,
         // For later decisions about speed: how long the scrape took and whether the question photo was reused.
         scrapedAt: new Date().toISOString(),
@@ -676,10 +689,11 @@ function lateText(what: string, outcome: { result: Result } | { error: unknown }
 async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: string }; note: string | undefined; fs: Fs; signal: AbortSignal }): Promise<Result> {
   const { dir } = open
   const max = open.evaluation.marksPerQuestion
-  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
+  const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[]; figures?: { path: string; rect: Rect; src: string; source: string }[] }
   const reference = { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) }
   const pages = await Promise.all(script.pages.map(async (path) => ({ path, bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) })))
-  const output = await solveScript({ scriptId: open.evaluation.id, flow: open.evaluation.flow, maxMarks: max, reference, pages, note, signal })
+  const figures = await Promise.all((script.figures ?? []).map(async (f) => ({ ...f, bytes: await fs.readFileBuffer(f.path), mimeType: mimeOf(f.path) })))
+  const output = await solveScript({ scriptId: open.evaluation.id, flow: open.evaluation.flow, maxMarks: max, reference, figures, pages, note, signal })
   const annotated: string[] = []
   for (const [i, bytes] of output.annotated.entries()) {
     const path = `${dir}/annotated-${i + 1}.jpg`
@@ -700,6 +714,7 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
     flow: open.evaluation.flow,
     maxMarks: max,
     reference: { name: basename(script.reference), bytes: reference.bytes },
+    figures: figures.map((f) => ({ name: basename(f.path), bytes: f.bytes, rect: f.rect, src: f.src, source: f.source })),
     pages: pages.map((page) => ({ name: basename(page.path), bytes: page.bytes })),
     outputs: [{ name: "solution.json", bytes: new TextEncoder().encode(solution) }, ...output.annotated.map((bytes, i) => ({ name: `annotated-${i + 1}.jpg`, bytes }))],
   })

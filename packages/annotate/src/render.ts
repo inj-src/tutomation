@@ -79,6 +79,9 @@ export function fontFor(k: number) {
   return `bold ${fontSize(k)}px Arial, "Noto Sans Bengali", "Nirmala UI", Vrinda, "Segoe UI", "DejaVu Sans", sans-serif`
 }
 
+/** A score is written larger than a comment, and its line under it with it, so it stands out as the grade. */
+const SCORE_SCALE = 1.3
+
 /** Comments wider than this share of the page wrap onto more lines. */
 const COMMENT_MAX_WIDTH = 0.4
 
@@ -305,22 +308,26 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   const outlineIf = (box: Rect) => (coverage(ink, box) > OUTLINED ? `rgb(${paperNear(ink, box).join(", ")})` : undefined)
   // A part's score goes on its left, or under it; never level with another part.
   const scores = placed.filter((p) => p.mark.kind === "score")
+  const ks = k * SCORE_SCALE
+  ctx.font = fontFor(ks)
   for (const p of scores) {
     p.lines = [textOf(p.mark)]
+    p.textScale = SCORE_SCALE
     const others = scores.filter((o) => o !== p).map((o) => o.box)
     // Room under the number for the line drawn beneath it.
-    const size = measure(p.lines)
-    p.textBox = scoreSpot(ink, p.box, { w: size.w, h: size.h + Math.round(fontSize(k) * 0.3) }, taken, gap, others, Math.max(4, Math.round(fontSize(k) * 0.5)))
+    const size = measure(p.lines, ks)
+    p.textBox = scoreSpot(ink, p.box, { w: size.w, h: size.h + Math.round(fontSize(ks) * 0.3) }, taken, gap, others, Math.max(4, Math.round(fontSize(ks) * 0.5)))
     p.textInk = inkIn(ink, p.textBox)
     p.outline = outlineIf(p.textBox)
-    const x = p.textBox.x1 + textPad(k)
+    const x = p.textBox.x1 + textPad(ks)
     const textWidth = ctx.measureText(p.lines[0]!).width
-    const y = p.textBox.y1 + textPad(k) + lineHeight(k) * 0.5 + fontSize(k) * 0.62
-    p.strokes = scoreLineStrokes(x - fontSize(k) * 0.1, x + textWidth + fontSize(k) * 0.25, y, fontSize(k), seeded(seedOf(p.textBox, 7)), options.scoreLine)
+    const y = p.textBox.y1 + textPad(ks) + lineHeight(ks) * 0.5 + fontSize(ks) * 0.62
+    p.strokes = scoreLineStrokes(x - fontSize(ks) * 0.1, x + textWidth + fontSize(ks) * 0.25, y, fontSize(ks), seeded(seedOf(p.textBox, 7)), options.scoreLine)
     // Half a line of clear paper round a score, so two scores never stack into one another.
-    const room = lineHeight(k) / 2
+    const room = lineHeight(ks) / 2
     taken.push({ x1: p.textBox.x1 - room, y1: p.textBox.y1 - room, x2: p.textBox.x2 + room, y2: p.textBox.y2 + room })
   }
+  ctx.font = fontFor(k)
   // A comment goes to blank paper next to its target, wrapped to whichever width fits best.
   const extended: PlacedMark[] = []
   for (const p of placed.filter((p) => p.mark.kind === "comment")) {
@@ -407,7 +414,7 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[], page: { wid
   ctx.lineJoin = "round"
   for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
-    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : 1.05))
+    if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : mark.kind === "score" ? 1.05 * SCORE_SCALE : 1.05))
     if (!textBox) continue
     const kk = k * textScale
     const pad = textPad(kk)

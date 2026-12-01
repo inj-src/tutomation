@@ -27,6 +27,7 @@ function mockPlatform(fill: number | ((y: number) => number) = 255): { platform:
       rotate() {},
       setTransform() {},
       drawImage() {},
+      putImageData() {},
       getImageData: (_x, _y, w, h) => {
         const data = new Uint8ClampedArray(w * h * 4)
         for (let y = 0; y < h; y++) data.fill(typeof fill === "number" ? fill : fill(y), y * w * 4, (y + 1) * w * 4)
@@ -258,6 +259,32 @@ describe("createSolver", () => {
     expect(reply).toContain("circle at x 261–275, y 39–45")
     expect(String(await solver.tools.find((t) => t.name === "zoom")!.execute({ page: 1, box: { x1: -5, y1: 0, x2: 50, y2: 50 } } as never))).toMatch(/^Error/)
     expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "circle", box: { x1: 0, y1: 39, x2: 100, y2: 45 } }] } as never))).toMatch(/^Page 1/)
+  })
+
+  it("copies a figure from the sample answer, in red, next to the drawing", async () => {
+    const score = { kind: "score", box: { x1: 3, y1: 2, x2: 98, y2: 90 }, text: "1" }
+    const drawing = { x1: 10, y1: 40, x2: 30, y2: 70 }
+    // Without the decoded sample answer there is nothing to copy from, and the instructions leave figures out.
+    const plain = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }] })
+    await plain.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    expect(plain.instructions).not.toContain("- figure:")
+    const without = plain.tools.find((t) => t.name === "annotate")!
+    expect(String(await without.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 20, y2: 60 } }] } as never))).toContain("describe the drawing in a comment")
+
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 800, height: 600 }], reference: { width: 820, height: 560 } })
+    expect(solver.instructions).toContain("- figure:")
+    const prompt = await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2.5 })
+    // Image 1 is shown with its own grid, re-encoded, not the bytes as given.
+    expect(prompt[1]).toMatchObject({ type: "image", mimeType: "image/png" })
+    expect(prompt[1]).not.toMatchObject({ data: "REF" })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing }] } as never))).toContain("A figure needs `from`")
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 120, y2: 60 } }] } as never))).toMatch(/^Error: nothing was placed/)
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "figure", box: drawing, from: { x1: 5, y1: 40, x2: 20, y2: 60 } }] } as never))).toMatch(/^Page 1/)
+    const figure = solver.rendered()[0]!.placed.find((p) => p.mark.kind === "figure")!
+    // 147 × 128 px of sample answer (the box and 1.5 units round it), its longer side 1.6× on an 800-px page.
+    expect(figure.figure).toMatchObject({ width: 235, height: 205 })
+    expect(figure.textBox!.x2 - figure.textBox!.x1).toBe(235)
   })
 
   it("never lets a comment that cannot be typeset through", async () => {

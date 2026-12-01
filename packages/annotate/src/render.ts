@@ -3,7 +3,9 @@ import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf
 import { drawText, layoutText, plainLines, type TextLayout } from "./comment-text"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
 
-const RED = "rgb(214, 28, 28)"
+/** The pen: figures copied from the sample answer are recoloured to it too. */
+export const RED_RGB = [214, 28, 28] as const
+const RED = `rgb(${RED_RGB.join(", ")})`
 
 const SNAPPED = new Set<Mark["kind"]>(["underline", "circle", "tick", "cross"])
 
@@ -32,6 +34,8 @@ export interface PlacedMark {
    * written in the white space added below the page, which is simply more paper.
    */
   extended?: number
+  /** For a figure: the red drawing, already at the size it is drawn (`textBox` is where). */
+  figure?: { width: number; height: number }
 }
 
 export interface PlaceOptions {
@@ -41,6 +45,8 @@ export interface PlaceOptions {
   scoreLine?: ScoreLine
   /** Ring every circled word this way (for comparing styles); a mix when unset. */
   oval?: OvalStyle
+  /** A figure mark's red drawing, sized for this page; a figure without one is left out. */
+  figure?: (mark: Mark) => { width: number; height: number } | undefined
 }
 
 /** Marking rule: whole numbers get two digits (01, 02); fractions stay as they are (0.5, 1.5). */
@@ -380,6 +386,19 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     p.outline = outlineIf(p.textBox)
     taken.push(p.textBox)
   }
+  // A figure goes to blank paper next to the drawing it is about, like a comment, or below the page.
+  for (const p of placed.filter((p) => p.mark.kind === "figure")) {
+    p.figure = options.figure?.(p.mark)
+    if (!p.figure) continue
+    const spot = blankSpot(ink, p.box, { w: p.figure.width, h: p.figure.height }, taken, gap)
+    if (overlapArea(spot.box, taken) > 0 || coverage(ink, spot.box) > CROWDED) {
+      extended.push(p)
+      continue
+    }
+    p.textBox = spot.box
+    p.textInk = inkIn(ink, p.textBox)
+    taken.push(p.textBox)
+  }
   // White space added below the page, as a teacher extends the page in Udvash's editor. It is simply more
   // paper: each comment goes under the column of its writing (a next step from the writing's left edge),
   // as high as it fits beside the others, in the order the writing comes on the page. No numbers or markers.
@@ -388,12 +407,16 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   const inOrder = [...extended].sort((a, b) => a.box.y1 - b.box.y1 || a.box.x1 - b.box.x1)
   for (const [i, p] of inOrder.entries()) {
     p.extended = i + 1
-    p.layout = layoutText(ctx, textOf(p.mark), fontSize(k), width * 0.94, width * 0.9)
-    p.lines = plainLines(p.layout)
-    p.textScale = 1
     const pad = textPad(k)
-    const w = p.layout.width + pad * 2
-    const h = p.layout.height + pad * 2
+    let w = p.figure?.width ?? 0
+    let h = p.figure?.height ?? 0
+    if (!p.figure) {
+      p.layout = layoutText(ctx, textOf(p.mark), fontSize(k), width * 0.94, width * 0.9)
+      p.lines = plainLines(p.layout)
+      p.textScale = 1
+      w = p.layout.width + pad * 2
+      h = p.layout.height + pad * 2
+    }
     const want = p.mark.next ? p.box.x1 : (p.box.x1 + p.box.x2) / 2 - w / 2
     const x = Math.round(Math.max(edge, Math.min(width - edge - w, want)))
     // The highest row in the added space where it clears every comment already there.
@@ -431,10 +454,14 @@ export function drawMarks(ctx: Ctx2D, placed: readonly PlacedMark[], page: { wid
   ctx.textBaseline = "middle"
   ctx.textAlign = "left"
   ctx.lineJoin = "round"
-  for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout } of placed) {
+  for (const { mark, strokes, textBox, lines, textScale = 1, outline, layout, figure } of placed) {
     // Pen size at full pressure is ~1.5× this: strokes about as heavy as the bold digits, a large tick a bit heavier.
     if (strokes) ink(ctx, strokes, pen * (mark.kind === "correct" || mark.kind === "strike" ? 1.45 : mark.kind === "score" ? 1.05 * SCORE_SCALE : 1.05))
     if (!textBox) continue
+    if (figure) {
+      ctx.drawImage?.(figure, textBox.x1, textBox.y1, textBox.x2 - textBox.x1, textBox.y2 - textBox.y1)
+      continue
+    }
     const kk = k * textScale
     const pad = textPad(kk)
     ctx.font = fontFor(kk)

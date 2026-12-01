@@ -58,7 +58,7 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
-  const solver = createSolver({ platform, pages: images, options: variant, onFinish: () => finished.abort() })
+  const solver = createSolver({ platform, pages: images, reference: await loadImage(join(dir, "reference.png")), options: variant, onFinish: () => finished.abort() })
   const reference = (await readFile(join(dir, "reference.png"))).toString("base64")
   const log: string[] = [`# ${run} — ${variantName(variant)}\n`]
 

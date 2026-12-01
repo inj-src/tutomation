@@ -33,7 +33,7 @@ Each mark is { kind, box: { x1, y1, x2, y2 }, text? } in grid units. The box mus
 - correct: a part (or the whole answer) that is fully correct. Box = the whole part; one large tick is drawn across its middle. Use this instead of many small ticks.
 - strike: one long stroke through a whole answer rejected outright (see "Rejected answers"). Box = the whole answer; the whole page if it fills the page.
 - comment: a specific remark about the writing in its box (see "Comments" below). Box = the writing it refers to; the text is placed in blank space next to it automatically, wrapped onto several lines if long. With \`next: true\` it is placed below the box instead (see the maths rule). When there is no blank paper near the writing, the comment is written in white space added below the page, under that writing, so never shorten a comment or leave one out for lack of space.
-- score: the total marks for the whole answer, e.g. text "1.5". Exactly one per script, except a rejected answer, which has none. Box = the whole answer; the number is written on its left automatically.
+FIGURE_MARK- score: the total marks for the whole answer, e.g. text "1.5". Exactly one per script, except a rejected answer, which has none. Box = the whole answer; the number is written on its left automatically.
 
 # Marking style
 - Mix and match marks naturally, like a careful human examiner. Do not mark every line; mark what matters.
@@ -60,7 +60,7 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
   - Missing point: just the item the sample answer expects: "পাতিত পানি কাই", "অ্যানোড ও ক্যাথোড বিক্রিয়া", "unit $\\text{m s}^{-2}$". Box = the lines where it should have been (the end of that part).
   - Wrong word, number or formula: circle it, and write only the right one: "গ্যালভানিক কোষ", "$v^2$". Box = that word.
   - Incomplete statement: underline the line, and write only what it lacks: "সক্রিয়তা অনুযায়ী".
-- Never a vague label ("অসম্পূর্ণ", "ভুল", "incomplete", "conditions missing"): always the specific item.
+FIGURE_POINT- Never a vague label ("অসম্পূর্ণ", "ভুল", "incomplete", "conditions missing"): always the specific item.
 - Maths and worked calculations (a derivation, an equation to solve, a numerical problem in any subject): the comment is the maths itself, the step, value or final answer the student should have reached ("$1 - x = 1 - 2x^2$", "$x = 0, \\frac{1}{2}$", "$v = 20\\ \\text{m/s}$"). Write it as equations, not sentences: never describe an operation in words ("(i) - (ii) এর সঙ্গে (ii)-এর তিন গুণ যোগে ..."). Name a step in maths when it helps ("$(ii) \\times 2 + (i) \\Rightarrow (2m + r)(\\alpha^2 + 2) = 0$") and chain steps with $\\Rightarrow$ or $\\therefore$. The only words are short connectors the sample answer itself uses (অথবা, or):
   - Worked to the end but wrong: underline or circle only the critical line where it first goes wrong, and comment on it with the correct version of that line. Do not mark every later line that follows from it.
   - Never repeat what the student already wrote correctly: a comment is new information they did not write. Mark only the wrong part (circle "$= \\frac{u^2}{g}$", not the correct "$R = \\frac{u^2 \\sin 2\\alpha}{g}$" before it). When the wrong part is a step that should not be there at all (an unjustified jump), the comment is the step that should have come next from their last correct line, not that correct line again.
@@ -77,13 +77,19 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
 - flags: any of "blank", "unreadable", "wrong-question", "not-handwritten", "irrelevant", "partial-pages", "needs-human"; empty when none apply.
 `.trim()
 
+const FIGURE_MARK = `- figure: the sample answer's own drawing, copied in red next to a drawing the student got wrong or left out (a diagram, graph, structure, orbital, apparatus, circuit or ray diagram). Box = the student's drawing, or where it should have been; \`from\` = the box of that drawing on image 1, in image 1's own grid units: the drawing and its labels only, not the text around it. It is placed in blank space next to the box, like a comment.
+`
+const FIGURE_POINT = `  - Wrong or missing drawing: when the question asks for a drawing and image 1 has it, a \`figure\` copied from image 1, instead of describing the drawing in words. The figure beside the drawing already says it is wrong: do not also ring the whole drawing; circle only a wrong label or part, if there is one. Never for a drawing the student got right, and never when image 1 has no such drawing.
+`
+
 /**
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
- * and its batching tip are left out.
+ * and its batching tip are left out; without `figures` (no decoded sample answer to copy from), the figure mark.
  */
-export function solverInstructions({ zoom }: { zoom: boolean }) {
-  if (zoom) return INSTRUCTIONS
-  return INSTRUCTIONS.replace(ZOOM_STEP, "")
+export function solverInstructions({ zoom, figures = false }: { zoom: boolean; figures?: boolean }) {
+  const text = INSTRUCTIONS.replace("FIGURE_MARK", figures ? FIGURE_MARK : "").replace("FIGURE_POINT", figures ? FIGURE_POINT : "")
+  if (zoom) return text
+  return text.replace(ZOOM_STEP, "")
     .replace(ZOOM_TIP, "")
     .replace("\n4. Call \`annotate\`", "\n3. Call \`annotate\`")
     .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`")
@@ -94,5 +100,5 @@ const ZOOM_STEP = `3. Where writing is small, dense, or ambiguous (formulas, lab
 const ZOOM_TIP = `- zoom several regions in one response (only zoom where writing is genuinely hard to read);
 `
 
-/** The full instructions, with `zoom`. */
-export const SOLVER_INSTRUCTIONS = INSTRUCTIONS
+/** The full instructions, with `zoom` and figures. */
+export const SOLVER_INSTRUCTIONS = solverInstructions({ zoom: true, figures: true })

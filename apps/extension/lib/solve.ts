@@ -91,7 +91,10 @@ export interface SolveMetrics {
 /** Grades one scraped script with a fresh solver agent and renders its annotated pages. */
 export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   if (input.pages.length > MAX_PAGES) throw new Error(`The script has ${input.pages.length} pages; the solver takes at most ${MAX_PAGES}.`)
-  const images = await Promise.all(input.pages.map((p) => createImageBitmap(new Blob([p.bytes as BlobPart], { type: p.mimeType }))))
+  const decode = (file: { bytes: Uint8Array; mimeType: string }) => createImageBitmap(new Blob([file.bytes as BlobPart], { type: file.mimeType }))
+  const images = await Promise.all(input.pages.map(decode))
+  // Decoded too, so the solver can copy a figure from the sample answer onto the page.
+  const reference = await decode(input.reference)
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
   // A model call that never starts answering (the plan's usage limit) ends the solve with the reason.
@@ -105,7 +108,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   }
   // The teacher's pick in the side panel (default gpt-6.1-terra medium); a change applies from the next script.
   const model = await solverModel()
-  const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
+  const solver = createSolver({ platform, pages: images, reference, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const started = Date.now()
   const metrics: SolveMetrics = {
     model: solverModelName(model),

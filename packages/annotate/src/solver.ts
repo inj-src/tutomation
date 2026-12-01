@@ -1,7 +1,7 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
 import { inkMap, isSingleColour, overlapArea, type InkMap } from "./ink"
 import { commentProblems, commentTooLong } from "./comment-text"
-import { drawMarks, extensionOf, placeMarks, type PlacedMark } from "./render"
+import { drawMarks, extensionOf, inkScale, placeMarks, RED_RGB, type PlacedMark } from "./render"
 import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { solverInstructions } from "./solver-prompt"
 import { toPx, type Ctx2D, type GridBox, type Mark } from "./types"
@@ -29,6 +29,7 @@ export interface CanvasContext extends Ctx2D {
   setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void
   drawImage(image: unknown, ...args: number[]): void
   getImageData(x: number, y: number, w: number, h: number): { width: number; height: number; data: Uint8ClampedArray }
+  putImageData(data: { width: number; height: number; data: Uint8ClampedArray }, x: number, y: number): void
 }
 
 export interface Platform {
@@ -104,6 +105,21 @@ const FULL_PAGE: GridBox = { x1: 0, y1: 0, x2: 100, y2: 100 }
 const offPage = (b: GridBox) => [b.x1, b.y1, b.x2, b.y2].some((v) => !(v >= 0 && v <= 100))
 const showBox = (b: GridBox) => `x ${b.x1}–${b.x2}, y ${b.y1}–${b.y2}`
 
+/**
+ * A figure copied from the sample answer is drawn this big: its longer side 1.6× the screenshot's pixels
+ * (a 100-px orbital about as tall as four lines of writing), within these bounds, on an 800-px-wide page.
+ */
+const FIGURE_SCALE = 1.6
+const FIGURE_MIN = 110
+const FIGURE_MAX = 260
+/** Darker than this (0–255) is the figure's ink; the sample answer's pale green and white paper drop out. */
+const FIGURE_PAPER = 200
+const FIGURE_INK = 80
+/** The crop takes this much more of the sample answer on every side (grid units): the solver's box is often tight on the labels. */
+const FIGURE_PAD = 1.5
+/** A row or column this close to the crop's edge (share of its size), inked across most of it, is the frame round the figure. */
+const FIGURE_FRAME_BAND = 0.3
+
 const box = {
   type: "object",
   properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" } },
@@ -115,6 +131,8 @@ export function createSolver(input: {
   platform: Platform
   pages: Drawable[]
   options?: SolverOptions
+  /** The question and sample answer, decoded: shown with a grid so the solver can copy a figure from it. Without it there are no figures. */
+  reference?: Drawable
   /** Called once `finish` has recorded the result, so the host can end the turn without a closing message. */
   onFinish?: () => void
 }) {
@@ -127,6 +145,8 @@ export function createSolver(input: {
   let flow: ScriptFlow | undefined
   /** Marks off the half-mark grid that \`finish\` has sent back once; the same marks again are taken as meant. */
   let oddMarksAsked: number | null = null
+  const reference = input.reference
+  const figures = new Map<string, Canvas>()
   /** Pages that arrived as one flat colour (upload faults), 1-based. */
   const flat = () => pages.flatMap((p, i) => (p.fixed.length ? [i + 1] : []))
 
@@ -159,7 +179,7 @@ export function createSolver(input: {
   }
 
   /** The page (or a crop of it) on white margins with the labelled grid. */
-  function withGrid(source: Canvas, units: GridBox, scale = 1) {
+  function withGrid(source: Drawable, units: GridBox, scale = 1) {
     const w = Math.round(source.width * scale)
     const h = Math.round(source.height * scale)
     const canvas = platform.createCanvas(w + GRID_MARGIN * 2, h + GRID_MARGIN * 2)
@@ -171,10 +191,81 @@ export function createSolver(input: {
     return canvas
   }
 
+  /**
+   * A figure mark's drawing in red pen, sized for `page`: the sample answer's crop, scaled, with its paper
+   * made clear and its ink turned red, so it reads as the teacher's drawing, not a pasted screenshot.
+   */
+  function figureFor(mark: Mark, page: Drawable): Canvas | undefined {
+    if (!reference || !mark.from) return undefined
+    const { x1, y1, x2, y2 } = mark.from
+    const pad = (v: number, by: number) => Math.max(0, Math.min(100, v + by))
+    const src = toPx({ x1: pad(Math.min(x1, x2), -FIGURE_PAD), y1: pad(Math.min(y1, y2), -FIGURE_PAD), x2: pad(Math.max(x1, x2), FIGURE_PAD), y2: pad(Math.max(y1, y2), FIGURE_PAD) }, reference.width, reference.height)
+    const sw = src.x2 - src.x1
+    const sh = src.y2 - src.y1
+    if (sw < 4 || sh < 4) return undefined
+    const k = inkScale(page.width, page.height)
+    const longer = Math.max(sw, sh)
+    const scale = Math.min(FIGURE_MAX * k, Math.max(FIGURE_MIN * k, longer * FIGURE_SCALE * k)) / longer
+    const w = Math.max(1, Math.round(sw * scale))
+    const h = Math.max(1, Math.round(sh * scale))
+    const key = `${src.x1},${src.y1},${src.x2},${src.y2}@${w}x${h}`
+    let canvas = figures.get(key)
+    if (!canvas) {
+      canvas = platform.createCanvas(w, h)
+      const ctx = canvas.getContext("2d")
+      ctx.drawImage(reference, src.x1, src.y1, sw, sh, 0, 0, w, h)
+      const pixels = ctx.getImageData(0, 0, w, h)
+      const d = pixels.data
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i]! + 0.587 * d[i + 1]! + 0.114 * d[i + 2]!
+        const alpha = Math.max(0, Math.min(1, (FIGURE_PAPER - lum) / (FIGURE_PAPER - FIGURE_INK)))
+        ;[d[i], d[i + 1], d[i + 2], d[i + 3]] = [RED_RGB[0], RED_RGB[1], RED_RGB[2], Math.round(alpha * 255 * (d[i + 3]! / 255))]
+      }
+      ctx.putImageData(pixels, 0, 0)
+      canvas = insideFrame(canvas, d, w, h)
+      figures.set(key, canvas)
+    }
+    return canvas
+  }
+
+  /**
+   * The sample answer boxes each figure in a thin frame, with text just outside it. A line across most of
+   * the crop near an edge is that frame: keep only what is inside it (the padding took in the frame and
+   * a little beyond). `d` is the crop's RGBA, red with the paper clear.
+   */
+  function insideFrame(canvas: Canvas, d: Uint8ClampedArray, w: number, h: number): Canvas {
+    const inked = (x: number, y: number) => d[(y * w + x) * 4 + 3]! > 20
+    const rowLine = (y: number) => {
+      let n = 0
+      for (let x = 0; x < w; x++) if (inked(x, y)) n++
+      return n > w * 0.6
+    }
+    const colLine = (x: number) => {
+      let n = 0
+      for (let y = 0; y < h; y++) if (inked(x, y)) n++
+      return n > h * 0.6
+    }
+    let [x1, y1, x2, y2] = [0, 0, w, h]
+    for (let y = 0; y < h * FIGURE_FRAME_BAND; y++) if (rowLine(y)) y1 = y + 1
+    for (let y = h - 1; y >= h * (1 - FIGURE_FRAME_BAND); y--) if (rowLine(y)) y2 = y
+    for (let x = 0; x < w * FIGURE_FRAME_BAND; x++) if (colLine(x)) x1 = x + 1
+    for (let x = w - 1; x >= w * (1 - FIGURE_FRAME_BAND); x--) if (colLine(x)) x2 = x
+    // A frame line is a pixel or two thick: step a little further in so none of it shows.
+    const inset = Math.max(1, Math.round(Math.min(w, h) * 0.01))
+    if (x1) x1 += inset
+    if (y1) y1 += inset
+    if (x2 < w) x2 -= inset
+    if (y2 < h) y2 -= inset
+    if ((x1 === 0 && y1 === 0 && x2 === w && y2 === h) || x2 - x1 < w * 0.3 || y2 - y1 < h * 0.3) return canvas
+    const inner = platform.createCanvas(x2 - x1, y2 - y1)
+    inner.getContext("2d").drawImage(canvas, x1, y1, x2 - x1, y2 - y1, 0, 0, x2 - x1, y2 - y1)
+    return inner
+  }
+
   /** The page with its marks, as submitted: taller than the scan when comments had to go in white space below it. */
   function rendered(page: Page): { canvas: Canvas; placed: PlacedMark[] } {
     const base = upright(page)
-    const placed = placeMarks(base.getContext("2d"), inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap })
+    const placed = placeMarks(base.getContext("2d"), inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap, figure: (mark) => figureFor(mark, base) })
     const extra = extensionOf(placed, base.height)
     let canvas = base
     if (extra) {
@@ -238,7 +329,13 @@ export function createSolver(input: {
             type: "array",
             items: {
               type: "object",
-              properties: { kind: { enum: ["underline", "circle", "tick", "correct", "strike", "comment", "score"] }, box, text: { type: "string" }, next: { type: "boolean" } },
+              properties: {
+                kind: { enum: ["underline", "circle", "tick", "correct", "strike", "comment", "score", "figure"] },
+                box,
+                text: { type: "string" },
+                next: { type: "boolean" },
+                from: box,
+              },
               required: ["kind", "box"],
               additionalProperties: false,
             },
@@ -270,9 +367,15 @@ export function createSolver(input: {
           return `Error: nothing was placed on page ${n}. Too long: ${long.join(", ")}. Do not solve the question for the student: give only the one step they missed next and, if missing, the final result. Call annotate for page ${n} again with all its marks.`
         }
         // A box off the grid would be drawn squeezed against the page edge, far from what it is about.
-        const off = cleaned.filter((m) => offPage(m.box))
+        const off = cleaned.filter((m) => offPage(m.box) || (m.from && offPage(m.from)))
         if (off.length) {
-          return `Error: nothing was placed on page ${n}. Off the page: ${off.map((m) => `${m.kind} at ${showBox(m.box)}`).join(", ")}. Page units run 0–100 both ways, as on the grid labels, never pixels. Call annotate for page ${n} again with all its marks.`
+          return `Error: nothing was placed on page ${n}. Off the page: ${off.map((m) => `${m.kind} at ${showBox(m.box)}${m.from ? ` from ${showBox(m.from)}` : ""}`).join(", ")}. Page units run 0–100 both ways, as on the grid labels, never pixels. Call annotate for page ${n} again with all its marks.`
+        }
+        const unsourced = cleaned.filter((m) => m.kind === "figure" && (!reference || !m.from || !figureFor(m, page.image)))
+        if (unsourced.length) {
+          return reference
+            ? `Error: nothing was placed on page ${n}. A figure needs \`from\`: the box of the drawing on image 1 (the question and sample answer), in its grid units. Call annotate for page ${n} again with all its marks.`
+            : `Error: nothing was placed on page ${n}. Figures are not available for this script: describe the drawing in a comment instead. Call annotate for page ${n} again with all its marks.`
         }
         page.marks = cleaned
         const { canvas, placed } = rendered(page)
@@ -376,12 +479,18 @@ export function createSolver(input: {
 
   return {
     tools: zoom ? tools : tools.filter((tool) => tool.name !== "zoom"),
-    instructions: solverInstructions({ zoom }),
+    instructions: solverInstructions({ zoom, figures: !!reference }),
     /** Whether the solver was offered `zoom`. */
     zoom,
 
     /** The first prompt: static per-question prefix (maxMarks + reference) first for prompt caching, then pages as JPEG. */
-    async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string; flow?: ScriptFlow }) {
+    async prompt(input: {
+      reference: string
+      referenceMimeType: string
+      maxMarks: number
+      note?: string
+      flow?: ScriptFlow
+    }) {
       maxMarks = input.maxMarks
       flow = input.flow
       for (const page of pages) {
@@ -392,12 +501,16 @@ export function createSolver(input: {
       // Nothing to grade at all: the score goes on the first page too.
       if (flat().length === pages.length) pages[0]!.fixed.push({ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 30 }, text: "0" })
       const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE, firstScaleOf(p.image, options.firstScale)), "jpeg", MODEL_JPEG_QUALITY)))
+      // The same bytes for every script of a question, so the prompt cache still covers it.
+      const referenceShown = reference
+        ? { mimeType: "image/png", data: await platform.encode(withGrid(reference, FULL_PAGE), "png") }
+        : { mimeType: input.referenceMimeType, data: input.reference }
       return [
         {
           type: "text" as const,
-          text: `Maximum marks for this question: ${input.maxMarks}. Image 1 is the question and sample answer.`,
+          text: `Maximum marks for this question: ${input.maxMarks}. Image 1 is the question and sample answer${reference ? ", with its own 0–100 grid for pointing at a figure to copy" : ""}.`,
         },
-        { type: "image" as const, mimeType: input.referenceMimeType, data: input.reference },
+        { type: "image" as const, ...referenceShown },
         {
           type: "text" as const,
           text: [

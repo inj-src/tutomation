@@ -15,6 +15,7 @@ import { createFxAgent } from "libfx/node"
 
 import { parseSolverModel, solverModelName, solverProvider, type SolverModel } from "../src/models"
 import type { ScriptFlow } from "../src/rules"
+import { questionCacheKey, withPromptCacheKey } from "../src/cache-key"
 import { createSolver, type Canvas, type Platform, type SolverOptions } from "../src/solver"
 import { cliproxyKey } from "./cliproxy-auth"
 import { loadCodexCredentials, saveCodexCredentials } from "./codex-auth"
@@ -30,6 +31,8 @@ const { values: args } = parseArgs({
     zoom: { type: "string", default: "on" },
     // First-prompt page scale, comma-separated to compare: 1,2
     scale: { type: "string", default: "2" },
+    // Trim the first-prompt scale to whole 32 px tiles: on, off, or on,off to compare.
+    align: { type: "string", default: "off" },
     // A file listing the runs to use, one per line (e.g. the runs of an earlier A/B).
     runs: { type: "string" },
     // Appended to the variant's folder name, to repeat a variant without overwriting it.
@@ -38,12 +41,14 @@ const { values: args } = parseArgs({
     last: { type: "string" },
     // Comma-separated models to compare, e.g. gpt-6.1-sol:low,cliproxy/gemini-4-hydrogen:high
     models: { type: "string", default: "gpt-6.1-sol:low" },
+    // One prompt cache key per question and variant, as the extension sends (off: libfx's random session per script).
+    "cache-key": { type: "string", default: "on" },
   },
 })
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
 type Variant = SolverOptions & { model: SolverModel }
-const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${args.tag ? `_${args.tag}` : ""}`
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${v.alignTiles ? "_align" : ""}${args.tag ? `_${args.tag}` : ""}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -59,8 +64,13 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
   const solver = createSolver({ platform, pages: images, options: variant, onFinish: () => finished.abort() })
-  const reference = (await readFile(join(dir, "reference.png"))).toString("base64")
+  const referenceBytes = await readFile(join(dir, "reference.png"))
+  const reference = referenceBytes.toString("base64")
+  const keyed = args["cache-key"] === "on" ? { fetch: withPromptCacheKey((...a) => fetch(...a), await questionCacheKey(variantName(variant), referenceBytes)) } : {}
   const log: string[] = [`# ${run} — ${variantName(variant)}\n`]
+  // Each model call's time and tokens, as the extension keeps them in solution.json.
+  const calls: { ms: number; tools: string[]; input: number | null; cacheRead: number | null; output: number | null }[] = []
+  const callStarts = new Map<number, number>()
 
   const agent = createFxAgent({
     // Variants run side by side in one process; libfx needs a distinct name per configuration.
@@ -68,11 +78,22 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
     ...solverProvider(variant.model, { codex: { credentials: loadCodexCredentials, onCredentials: saveCodexCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
+    ...keyed,
+    hooks: {
+      onEvent(event) {
+        if (event.type === "model.start") callStarts.set(event.data.modelCallId, event.timestamp)
+        if (event.type !== "model.end") return
+        const u = event.data.usage
+        calls.push({ ms: event.timestamp - (callStarts.get(event.data.modelCallId) ?? event.timestamp), tools: (event.data.toolCalls ?? []).map((t) => t.name), input: u?.inputTokens ?? null, cacheRead: u?.cacheReadTokens ?? null, output: u?.outputTokens ?? null })
+      },
+    },
   })
 
   const started = Date.now()
   let toolCalls = 0
-  const turn = agent.session().prompt(await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore, flow }), { signal: finished.signal })
+  const prompt = await solver.prompt({ reference, referenceMimeType: "image/png", maxMarks: maxScore, flow })
+  const promptMs = Date.now() - started
+  const turn = agent.session().prompt(prompt, { signal: finished.signal })
   try {
     for await (const event of turn) {
       if (event.type === "tool_start") toolCalls++
@@ -106,6 +127,9 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
     toolCalls,
     zoomOffered: solver.zoom,
     firstScale: variant.firstScale ?? 1,
+    alignTiles: variant.alignTiles ?? false,
+    promptMs,
+    calls,
     outputChars: log.join("").length,
     stopReason: result.stopReason,
     error: result.error,
@@ -135,7 +159,8 @@ for (const spec of args.models.split(",")) {
   for (const snap of flagValues(args.snap))
     for (const previewGrid of flagValues(args["preview-grid"]))
       for (const zoom of args.zoom.split(",").map((z) => z.trim() as Variant["zoom"]))
-        for (const firstScale of args.scale.split(",").map(Number)) variants.push({ snap, previewGrid, zoom, firstScale, model })
+        for (const firstScale of args.scale.split(",").map(Number))
+          for (const alignTiles of flagValues(args.align)) variants.push({ snap, previewGrid, zoom, firstScale, alignTiles, model })
 }
 
 const listed = args.runs ? new Set((await readFile(args.runs, "utf8")).split("\n").map((l) => l.trim()).filter(Boolean)) : null

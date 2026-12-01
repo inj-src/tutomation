@@ -223,7 +223,13 @@ describe("createSolver", () => {
     expect(reply).toContain("Do not solve the question")
     // The same solution split over several comments on the same writing.
     const split = solved.split("\n").map((text) => ({ kind: "comment", box: last, text }))
-    expect(String(await annotate.execute({ page: 1, marks: [score, ...split] } as never))).toContain("counting comments on the same writing as one")
+    expect(String(await annotate.execute({ page: 1, marks: [score, ...split] } as never))).toContain("comments on the same writing are at most")
+    // Three missing points at the end of one part: a short note each, on the same lines.
+    const notes = ["পাতিত পানি", "অ্যানোড ও ক্যাথোড বিক্রিয়া", "unit $\\text{m s}^{-2}$"].map((text) => ({ kind: "comment", box: last, text }))
+    expect(String(await annotate.execute({ page: 1, marks: [score, ...notes] } as never))).toMatch(/^Page 1/)
+    // But not five lines between them.
+    const five = ["a", "b", "c", "d", "e"].map((text) => ({ kind: "comment", box: last, text }))
+    expect(String(await annotate.execute({ page: 1, marks: [score, ...five] } as never))).toContain("comments on the same writing are at most")
     // A correction on a circled word inside that line is a different point.
     const circled = { kind: "comment", box: { x1: 30, y1: 5, x2: 36, y2: 12 }, text: "$2 + 1$" }
     const twoLines = "$(2m + r)(\\alpha^2 + 2) = 0$\n$(2m - r)^2 + 2n^2 = 0$ অথবা $2m + r = 0$"
@@ -301,5 +307,14 @@ describe("firstScaleOf", () => {
     expect(firstScaleOf({ width: 1200, height: 900 }, 2)).toBeCloseTo(1600 / 1200)
     expect(firstScaleOf({ width: 3000, height: 4000 }, 2)).toBe(1)
     expect(firstScaleOf({ width: 800, height: 398 })).toBe(1)
+  })
+
+  it("trims the scale to whole 32 px tiles when asked", () => {
+    const scale = firstScaleOf({ width: 800, height: 398 }, 2, true)
+    const tiles = (side: number) => (side * scale + 52) / 32
+    expect(scale).toBeLessThan(2)
+    expect(Math.ceil(tiles(800)) * Math.ceil(tiles(398))).toBe(51 * 26)
+    expect(Number.isInteger(tiles(398))).toBe(true)
+    expect(firstScaleOf({ width: 3000, height: 4000 }, 2, true)).toBe(1)
   })
 })

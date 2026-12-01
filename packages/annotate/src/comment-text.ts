@@ -46,6 +46,33 @@ const BANGLA = /[ঀ-৿]/u
 export const MAX_COMMENT_LINES = 2
 export const MAX_COMMENT_FORMULAS = 3
 
+/**
+ * Several comments on the same writing may have this many lines between them. Several missing points
+ * at the end of one part each get their own one-line note, and 18% of live scripts were sent back for
+ * three such notes when the limit was one comment's two lines. A solution split over comments is still
+ * sent back: together they may have no more formulas than one comment.
+ */
+export const MAX_SAME_WRITING_LINES = 4
+
+/** Why comments on the same writing are too long together (each must also be fine alone), or null. */
+export function commentsTooLong(texts: string[]): string | null {
+  if (texts.length === 1) return commentTooLong(texts[0]!)
+  for (const text of texts) {
+    const alone = commentTooLong(text)
+    if (alone) return alone
+  }
+  const joined = texts.join("\n")
+  const lines = joined.split("\n").filter((l) => l.trim()).length
+  let formulas = 0
+  try {
+    formulas = splitMath(joined).filter((p) => p.kind === "math").length
+  } catch {
+    return null
+  }
+  if (lines <= MAX_SAME_WRITING_LINES && formulas <= MAX_COMMENT_FORMULAS) return null
+  return `${lines} lines and ${formulas} formulas; comments on the same writing are at most ${MAX_SAME_WRITING_LINES} lines and ${MAX_COMMENT_FORMULAS} formulas together`
+}
+
 /** Why a comment is too long to be a margin note, or null. */
 export function commentTooLong(text: string): string | null {
   const lines = text.split("\n").filter((l) => l.trim()).length

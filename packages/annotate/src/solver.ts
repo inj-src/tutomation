@@ -1,6 +1,6 @@
 import { drawGrid, GRID_MARGIN } from "./grid"
 import { inkMap, isSingleColour, overlapArea, type InkMap } from "./ink"
-import { commentProblems, commentTooLong } from "./comment-text"
+import { commentProblems, commentsTooLong } from "./comment-text"
 import { drawMarks, extensionOf, placeMarks, type PlacedMark } from "./render"
 import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type ScriptFlow } from "./rules"
 import { solverInstructions } from "./solver-prompt"
@@ -59,15 +59,40 @@ export interface SolverOptions {
    * the live grade as two runs of the 1× prompt are to each other.
    */
   firstScale?: number
+  /**
+   * Trim \`firstScale\` a little so each first-prompt page, with its grid margins, ends at a 32 px tile
+   * edge: the model is billed per 32 px tile, and a page 4 px past an edge pays for a whole row of tiles.
+   */
+  alignTiles?: boolean
 }
 
-export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false, zoom: "on", firstScale: 2 }
+/**
+ * On 30 scans of one question (2026-12-02), against the live grade: 2× unaligned 17 equal (mean 0.25 off),
+ * 2× aligned 20 equal (0.20 off) with 90 fewer input tokens a page, and 1.5× aligned 19 equal (0.20 off)
+ * with 750 fewer but more output, so no cheaper overall. 2× aligned is the default.
+ */
+export const DEFAULT_SOLVER_OPTIONS: SolverOptions = { snap: true, previewGrid: false, zoom: "on", firstScale: 2, alignTiles: true }
 
 /** \`firstScale\` never makes a page's longer side more than this: a phone photo is already large. */
 export const FIRST_MAX_PX = 1600
 
-/** How much a page is enlarged in the first prompt: up to \`wanted\`, within FIRST_MAX_PX, never shrunk. */
-export const firstScaleOf = (page: Drawable, wanted = 1) => Math.max(1, Math.min(wanted, FIRST_MAX_PX / Math.max(page.width, page.height)))
+/** How much a page is enlarged in the first prompt: up to \`wanted\`, within FIRST_MAX_PX, never shrunk; with \`align\`, to whole tiles. */
+export function firstScaleOf(page: Drawable, wanted = 1, align = false) {
+  const scale = Math.max(1, Math.min(wanted, FIRST_MAX_PX / Math.max(page.width, page.height)))
+  return align ? tileAlignedScale(page, scale) : scale
+}
+
+/** The image models bill a picture by 32 px tiles. */
+export const TILE_PX = 32
+
+/**
+ * The largest scale at most \`scale\` at which the page plus its grid margins fills whole tiles in both
+ * directions (800×398 at 2: 1652×848 is 52×27 tiles, 1.96 is 1620×832, 51×26). Never below 1.
+ */
+export function tileAlignedScale(page: Drawable, scale: number) {
+  const fit = (side: number) => (Math.floor((side * scale + 2 * GRID_MARGIN) / TILE_PX) * TILE_PX - 2 * GRID_MARGIN) / side
+  return Math.max(1, Math.min(scale, fit(page.width), fit(page.height)))
+}
 
 /** With `zoom: "auto"`, pages whose longer side is at most this are not zoomed. */
 export const ZOOM_MIN_PX = 1000
@@ -89,6 +114,8 @@ interface Page {
   /** Marks placed by code, not the solver: the comment on a single-colour page. */
   fixed: Mark[]
   ink?: InkMap
+  /** The last render and what it was drawn from: \`annotate\` renders a page, and the submit needs the same page again. */
+  drawn?: { marks: Mark[]; fixed: number; rotation: Rotation; result: { canvas: Canvas; placed: PlacedMark[] } }
 }
 
 /** A tool result with images, in libfx's shape (`libfx.tool-result`). */
@@ -173,6 +200,14 @@ export function createSolver(input: {
 
   /** The page with its marks, as submitted: taller than the scan when comments had to go in white space below it. */
   function rendered(page: Page): { canvas: Canvas; placed: PlacedMark[] } {
+    const { drawn } = page
+    if (drawn && drawn.marks === page.marks && drawn.fixed === page.fixed.length && drawn.rotation === page.rotation) return drawn.result
+    const result = draw(page)
+    page.drawn = { marks: page.marks, fixed: page.fixed.length, rotation: page.rotation, result }
+    return result
+  }
+
+  function draw(page: Page): { canvas: Canvas; placed: PlacedMark[] } {
     const base = upright(page)
     const placed = placeMarks(base.getContext("2d"), inkOf(page), [...page.fixed, ...page.marks], { snap: options.snap })
     const extra = extensionOf(placed, base.height)
@@ -262,9 +297,8 @@ export function createSolver(input: {
         // A comment is a margin note: a worked solution written for the student goes back.
         // Comments on the same writing count as one, so a solution split over several comments goes back too.
         const long = sameWriting(cleaned.filter((m) => m.kind === "comment" && m.text)).flatMap((group) => {
-          const text = group.map((m) => m.text!).join("\n")
-          const why = commentTooLong(text)
-          return why ? [`${group.map((m) => `"${m.text}"`).join(" + ")} (${why}${group.length > 1 ? ", counting comments on the same writing as one" : ""})`] : []
+          const why = commentsTooLong(group.map((m) => m.text!))
+          return why ? [`${group.map((m) => `"${m.text}"`).join(" + ")} (${why})`] : []
         })
         if (long.length) {
           return `Error: nothing was placed on page ${n}. Too long: ${long.join(", ")}. Do not solve the question for the student: give only the one step they missed next and, if missing, the final result. Call annotate for page ${n} again with all its marks.`
@@ -391,7 +425,7 @@ export function createSolver(input: {
       }
       // Nothing to grade at all: the score goes on the first page too.
       if (flat().length === pages.length) pages[0]!.fixed.push({ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 30 }, text: "0" })
-      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE, firstScaleOf(p.image, options.firstScale)), "jpeg", MODEL_JPEG_QUALITY)))
+      const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE, firstScaleOf(p.image, options.firstScale, options.alignTiles)), "jpeg", MODEL_JPEG_QUALITY)))
       return [
         {
           type: "text" as const,

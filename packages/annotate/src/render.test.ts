@@ -118,6 +118,29 @@ describe("strike", () => {
   })
 })
 
+describe("tick", () => {
+  it("over two lines, goes at the end of the last line, not the box's right edge", () => {
+    const w = 800
+    const h = 400
+    const data = new Uint8ClampedArray(w * h * 4).fill(255)
+    // Two lines of "writing" (short upright strokes): a full-width line, then one ending at x 380.
+    const write = (x1: number, x2: number, y1: number, y2: number) => {
+      for (let y = y1; y < y2; y++) for (let x = x1; x < x2; x++) if (x % 7 < 2) data.fill(30, (y * w + x) * 4, (y * w + x) * 4 + 3)
+    }
+    write(40, 760, 100, 130)
+    write(40, 380, 160, 190)
+    const ink = inkMap({ width: w, height: h, data })
+    // As on 2026-12-01: the tick and an underline both given the box of the whole sentence.
+    const box = { x1: 4, y1: 22, x2: 96, y2: 50 }
+    const placed = placeMarks(mockCtx(w, h), ink, [{ kind: "underline", box }, { kind: "tick", box }], { snap: true })
+    const tick = bounds(placed[1]!.strokes!)
+    expect(tick.x1).toBeGreaterThan(370)
+    expect(tick.x1).toBeLessThan(440)
+    expect((tick.y1 + tick.y2) / 2).toBeGreaterThan(140)
+    expect((tick.y1 + tick.y2) / 2).toBeLessThan(200)
+  })
+})
+
 describe("score underline", () => {
   it("sits under the number, about as wide as it, and rises to the right", () => {
     const w = 800

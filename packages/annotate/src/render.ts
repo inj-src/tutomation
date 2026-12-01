@@ -214,9 +214,16 @@ function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalSt
       raw = ovalStroke((box.x1 + box.x2) / 2, cy, rx, ry, rand, oval)
       break
     }
-    case "tick":
-      raw = tickStrokes(Math.min(Math.max(h * 1.1, 22 * k), 46 * k), { left: box.x2 + pen * 2, cy }, rand)
+    case "tick": {
+      // Over several lines, the portion ends where its last line of writing ends, not at the box's right edge
+      // (a two-line box as wide as the page put the tick out at the margin, beside nothing).
+      const last = h > TICK_ONE_LINE * k ? baselines(ink, box, target).at(-1)?.at(-1) : undefined
+      if (last) {
+        const size = TICK_LINE * k
+        raw = tickStrokes(size, { left: last[0] + pen * 2, cy: last[1] - size * 0.6 }, rand)
+      } else raw = tickStrokes(Math.min(Math.max(h * 1.1, 22 * k), 46 * k), { left: box.x2 + pen * 2, cy }, rand)
       break
+    }
     case "correct": {
       // The whole part is right: one large tick across its middle.
       const size = Math.min(Math.max(Math.min(w, h) * 0.55, 44 * k), 160 * k)
@@ -235,6 +242,11 @@ function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalSt
   }
   return clampStrokes(raw, width, height, pad)
 }
+
+/** A tick box taller than this (in px on an 800-px-wide page) spans more than one line of writing. */
+const TICK_ONE_LINE = 60
+/** A tick's size at the end of a line of writing, as on a line about 32 px tall. */
+const TICK_LINE = 35
 
 /** A tick or cross may cover this share of another red mark before it steps aside. */
 const OVERLAP_OK = 0.15
@@ -285,16 +297,23 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
   })
   // What red ink already covers, padded by the pen.
   const taken: Rect[] = []
-  const take = (strokes: Stroke[]) => {
+  // Ticks step aside only from the red strokes themselves, so one ending a line can sit between an
+  // underline's two lines; text keeps clear of the whole mark.
+  const inked: Rect[] = []
+  const padded = (strokes: Stroke[]) => {
     const b = bounds(strokes)
-    taken.push({ x1: b.x1 - pen * 2, y1: b.y1 - pen * 2, x2: b.x2 + pen * 2, y2: b.y2 + pen * 2 })
+    return { x1: b.x1 - pen * 2, y1: b.y1 - pen * 2, x2: b.x2 + pen * 2, y2: b.y2 + pen * 2 }
+  }
+  const take = (strokes: Stroke[]) => {
+    taken.push(padded(strokes))
+    inked.push(...strokes.map((stroke) => padded([stroke])))
   }
   // Strokes tied to a word or part first; then ticks and crosses, which may step aside.
   const movable = (p: PlacedMark) => p.mark.kind === "tick" || p.mark.kind === "cross"
   for (const p of [...placed.filter((p) => !movable(p)), ...placed.filter(movable)]) {
     let strokes = strokesFor(p.mark, p.box, k, ink, options.oval, toPx(p.mark.box, width, height))
     if (!strokes.length) continue
-    if (movable(p)) strokes = clampStrokes(stepAside(strokes, taken), width, height, Math.ceil(pen * 2))
+    if (movable(p)) strokes = clampStrokes(stepAside(strokes, inked), width, height, Math.ceil(pen * 2))
     p.strokes = strokes
     take(strokes)
   }

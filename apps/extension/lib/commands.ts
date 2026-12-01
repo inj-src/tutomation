@@ -98,8 +98,8 @@ export type PortalView =
 export async function observePortal(tabId: number): Promise<PortalView> {
   const page = await ask(tabId, { type: "page" })
   if (page.kind === "login") return { kind: "login" }
-  const shown = page.kind === "evaluation" ? await ask(tabId, { type: "read-evaluation", includeReference: false }) : null
-  const running = await ask(tabId, { type: "running" })
+  // Both read the same page and neither changes it, so they run together.
+  const [shown, running] = await Promise.all([page.kind === "evaluation" ? ask(tabId, { type: "read-evaluation", includeReference: false }) : null, ask(tabId, { type: "running" })])
   if (!running) return shown ? { kind: "stale", shown } : { kind: "idle", url: page.url }
   if (shown && sameScript(running, shown)) return { kind: "open", shown, running }
   return { kind: "elsewhere", running, shown }
@@ -511,7 +511,7 @@ export const statusCommand = guarded("status", async () => {
         : view.kind === "stale"
           ? `The tab shows script ${view.shown.id}, but it is NOT running on the account (it was let go or already submitted): it cannot be graded.`
           : view.kind === "open"
-            ? `Script ${view.shown.id} (${await nameOf(view.shown.key, tab.id)}) is open in the tab and running on the account: \`grade\` grades it.`
+            ? `Script ${view.shown.id} (${await nameOf(view.shown.key, tab.id)}) is open in the tab and running on the account: \`grade\` grades it; for more than one script, \`batch <n>\` grades and submits <n> in a row from it.`
             : `A script of ${await nameOf(view.running.key, tab.id)} is running on the account, but the tab ${view.shown ? `shows script ${view.shown.id}, a different one` : "is not showing it"}. Grading that question opens it again (the portal shows the running script); any other question is refused until it is finished or released.`
   return ok([line, ...(reviewWaiting() ? ["A review is waiting for the teacher in the portal tab."] : [])])
 })
@@ -818,7 +818,8 @@ async function runSubmit({ open, fs, signal, via = "driver" }: { open: OpenScrip
     const { submitted, result } = await submitToPortal(open, payload, auto)
     const cycleMs = lastSubmitAt === null ? null : Date.now() - lastSubmitAt
     if (submitted) lastSubmitAt = Date.now()
-    await appendLog({ ...logged, submitted, submitMs: Date.now() - sending, cycleMs })
+    // The record waits for nothing: the next script can start while it is saved.
+    void appendLog({ ...logged, submitted, submitMs: Date.now() - sending, cycleMs }).catch(() => {})
     return result
   }
   await appendLog({ ...logged, submitted: false })
@@ -924,7 +925,7 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
     result: ok([
       ...lines,
       `The portal has already opened the next script of this question (${next.id}); it is running on the account now.`,
-      "Next: `grade` grades it. If the teacher's request is done, stop and leave it open for them (do not `release` it).",
+      "Next: if the teacher asked for more scripts, `batch <the rest>` grades and submits them in a row (not `grade` and `submit` one by one); for just this one, `grade`. If the teacher's request is done, stop and leave it open for them (do not `release` it).",
     ]),
   }
 }

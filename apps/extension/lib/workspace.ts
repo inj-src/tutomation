@@ -44,8 +44,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 ## Loop
 
 0. If the tab already shows a script (the teacher says "check this one", or
-   \`status\` says a script is open), start with \`grade\` on it: do not go
-   looking in the lists.
+   \`status\` says a script is open), start from it: do not go looking in
+   the lists. For that one script, \`grade\` it. For more than one (a count,
+   several questions, "keep going"), run \`batch <n>\` on it (see Batches).
 1. \`navigate\` → pick a category → \`navigate <c>\` → pick a question. A question
    is its label as listed (\`u2-q16\`); when only one label has that number, the
    number works too (the teacher's "question 16" is \`grade <c> 16\`). If both
@@ -54,8 +55,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 3. \`submit\` and follow what it prints:
    - SUBMITTED: the portal saved it and has **already opened the next script of
      the same question**, which now holds the account. If the teacher's request
-     is not done, \`grade\` it at once, without asking. If it is done, stop and
-     leave it open: the teacher carries on from it.
+     is not done, go on at once, without asking: \`batch <the rest>\` when more
+     than one script is left, \`grade\` for the last one. If it is done, stop
+     and leave it open: the teacher carries on from it.
    - "graded again": run the \`solve --note\` it gives. After \`solve --note\`,
      always \`submit\` again, even if the marks did not change: the teacher decides.
    - skipped: the teacher's request is not done by a skip. \`grade <c> <q>\`
@@ -65,6 +67,14 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 
 ## Batches
 
+- Any request for more than one script runs as \`batch\`, never as
+  \`grade\` and \`submit\` script by script: each of those costs two of your
+  turns per script, which is slower and uses the teacher's ChatGPT limit.
+  This holds after an interruption too (the panel reloaded, the teacher
+  repeated the request): run \`status\`, then \`batch <the rest>\` on the
+  open script.
+- "Keep going until the questions run out" (no count): use the question's
+  pending count as \`n\`.
 - "Grade 10 scripts" (or "check 10 in a row") means 10 SUBMITTED scripts;
   skipped ones do not count. Run \`batch 10\` when a script is open in the
   tab, otherwise \`batch 10 <c> <q>\`. If the teacher names no exam or

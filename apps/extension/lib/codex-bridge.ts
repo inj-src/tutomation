@@ -126,6 +126,9 @@ async function languageModel(request: Request) {
           // Codex requests are stateless: send earlier replies inline, not as stored references.
           store: false,
           reasoningEffort: DRIVER_MODEL.effort,
+          // One conversation, one cache key: without it each request may land on a server that never saw
+          // the conversation, and about one in five driver calls was read without any cache.
+          promptCacheKey: `tutomation-driver-${modelId}`,
         },
       },
     })

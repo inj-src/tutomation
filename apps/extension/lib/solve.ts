@@ -1,4 +1,4 @@
-import { createSolver, DEFAULT_SOLVER_OPTIONS, firstScaleOf, solverModelName, solverProvider, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
+import { createSolver, DEFAULT_SOLVER_OPTIONS, firstScaleOf, questionCacheKey, solverModelName, solverProvider, withPromptCacheKey, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
@@ -19,12 +19,27 @@ const MAX_PAGES = 7
 
 const limitedFetch = failFastFetch()
 
-/** The browser's OffscreenCanvas as the solver's canvas platform. */
+/**
+ * The browser's OffscreenCanvas as the solver's canvas platform. In a page, Chromium runs
+ * `convertToBlob` (and `toBlob`) in the page's idle time, waiting up to 1 s for it and then up to 5.7 s
+ * more: preparing the prompt took 0.05 s, 1.05 s or 6.75 s, nothing between, and 71% of scripts hit a
+ * wait. `toDataURL` encodes at once, so the side panel copies the canvas to a page canvas and uses it.
+ */
 const platform: Platform = {
   createCanvas: (width, height) => new OffscreenCanvas(width, height) as unknown as Canvas,
   async encode(canvas, format, quality = 0.92) {
-    const blob = await (canvas as unknown as OffscreenCanvas).convertToBlob({ type: `image/${format}`, quality })
-    return toBase64(new Uint8Array(await blob.arrayBuffer()))
+    const source = canvas as unknown as OffscreenCanvas
+    if (typeof document === "undefined") {
+      const blob = await source.convertToBlob({ type: `image/${format}`, quality })
+      return toBase64(new Uint8Array(await blob.arrayBuffer()))
+    }
+    const page = document.createElement("canvas")
+    page.width = source.width
+    page.height = source.height
+    page.getContext("2d")!.drawImage(source, 0, 0)
+    const url = page.toDataURL(`image/${format}`, quality)
+    page.width = page.height = 0
+    return url.slice(url.indexOf(",") + 1)
   },
 }
 
@@ -110,7 +125,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const metrics: SolveMetrics = {
     model: solverModelName(model),
     zoomOffered: solver.zoom,
-    firstScale: images.map((image) => firstScaleOf(image, DEFAULT_SOLVER_OPTIONS.firstScale)),
+    firstScale: images.map((image) => firstScaleOf(image, DEFAULT_SOLVER_OPTIONS.firstScale, DEFAULT_SOLVER_OPTIONS.alignTiles)),
     pages: images.map((image, i) => ({ width: image.width, height: image.height, bytes: input.pages[i]!.bytes.length })),
     referenceBytes: input.reference.bytes.length,
     calls: [],
@@ -122,13 +137,14 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   }
   const open = new Map<number, { at: number; first: number | null; timer: ReturnType<typeof setTimeout> }>()
   const toolsOpen = new Map<string, { name: string; page: number | null; at: number }>()
+  const cached = withPromptCacheKey(limitedFetch, await questionCacheKey(solverModelName(model), input.reference.bytes))
   const agent = createFxAgent({
     name: "solver",
     ...solverProvider(model, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
     fetch: (request, init) =>
-      limitedFetch(request, init).catch((error: unknown) => {
+      cached(request, init).catch((error: unknown) => {
         if (error instanceof ModelLimitError) giveUp(error.message, error.resetAt)
         throw error
       }),

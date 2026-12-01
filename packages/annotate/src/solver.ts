@@ -100,6 +100,10 @@ interface ImageResult {
 
 const FULL_PAGE: GridBox = { x1: 0, y1: 0, x2: 100, y2: 100 }
 
+/** A box with a corner off the page: the grid runs 0–100 both ways (a model once wrote x 261–275, which drew a stray oval at the page edge). */
+const offPage = (b: GridBox) => [b.x1, b.y1, b.x2, b.y2].some((v) => !(v >= 0 && v <= 100))
+const showBox = (b: GridBox) => `x ${b.x1}–${b.x2}, y ${b.y1}–${b.y2}`
+
 const box = {
   type: "object",
   properties: { x1: { type: "number" }, y1: { type: "number" }, x2: { type: "number" }, y2: { type: "number" } },
@@ -210,6 +214,7 @@ export function createSolver(input: {
       inputSchema: { type: "object", properties: { page: { type: "integer" }, box }, required: ["page", "box"], additionalProperties: false },
       idempotent: true,
       async execute({ page: n, box: units }: { page: number; box: GridBox }) {
+        if (offPage(units)) return `Error: ${showBox(units)} is off the page. Page units run 0–100 both ways, as on the grid.`
         const source = upright(pageOf(n))
         const px = toPx(units, source.width, source.height)
         const w = Math.max(1, px.x2 - px.x1)
@@ -263,6 +268,11 @@ export function createSolver(input: {
         })
         if (long.length) {
           return `Error: nothing was placed on page ${n}. Too long: ${long.join(", ")}. Do not solve the question for the student: give only the one step they missed next and, if missing, the final result. Call annotate for page ${n} again with all its marks.`
+        }
+        // A box off the grid would be drawn squeezed against the page edge, far from what it is about.
+        const off = cleaned.filter((m) => offPage(m.box))
+        if (off.length) {
+          return `Error: nothing was placed on page ${n}. Off the page: ${off.map((m) => `${m.kind} at ${showBox(m.box)}`).join(", ")}. Page units run 0–100 both ways, as on the grid labels, never pixels. Call annotate for page ${n} again with all its marks.`
         }
         page.marks = cleaned
         const { canvas, placed } = rendered(page)

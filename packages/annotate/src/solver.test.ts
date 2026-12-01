@@ -247,6 +247,19 @@ describe("createSolver", () => {
     expect(await finish(0)).toBe("Recorded.")
   })
 
+  it("sends back a box off the page's 0–100 grid", async () => {
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
+    await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2 })
+    const annotate = solver.tools.find((t) => t.name === "annotate")!
+    const score = { kind: "score", box: { x1: 3, y1: 2, x2: 98, y2: 79 }, text: "1" }
+    // What the solver wrote on 2026-12-01: drawn as a stray oval at the right edge.
+    const reply = String(await annotate.execute({ page: 1, marks: [score, { kind: "circle", box: { x1: 261, y1: 39, x2: 275, y2: 45 } }] } as never))
+    expect(reply).toMatch(/^Error: nothing was placed on page 1/)
+    expect(reply).toContain("circle at x 261–275, y 39–45")
+    expect(String(await solver.tools.find((t) => t.name === "zoom")!.execute({ page: 1, box: { x1: -5, y1: 0, x2: 50, y2: 50 } } as never))).toMatch(/^Error/)
+    expect(String(await annotate.execute({ page: 1, marks: [score, { kind: "circle", box: { x1: 0, y1: 39, x2: 100, y2: 45 } }] } as never))).toMatch(/^Page 1/)
+  })
+
   it("never lets a comment that cannot be typeset through", async () => {
     const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] })
     await solver.prompt({ reference: "REF", referenceMimeType: "image/png", maxMarks: 2 })

@@ -18,9 +18,33 @@ export class ModelLimitError extends Error {
   constructor(
     message: string,
     readonly resetAt?: number,
+    /** The plan's usage limit, or OpenAI's servers turning requests away for a while. */
+    readonly reason: "limit" | "overloaded" = "limit",
   ) {
     super(message)
   }
+}
+
+/** Server errors that pass with time: the request is fine, it only has to wait. */
+const BUSY_CODES = new Set(["server_is_overloaded", "service_unavailable_error", "rate_limit_exceeded", "slow_down"])
+/** How long to wait for overloaded servers that gave no retry-after. */
+const OVERLOADED_WAIT_MS = 5 * 60_000
+
+/**
+ * A failed model reply that only says "come back later". libfx reports any failed reply as a bare
+ * ModelError, so the solver's trace (the replies as received) is read for the server's own error.
+ */
+export function serverRefusal(trace: { exchanges: { response: unknown }[] }): ModelLimitError | null {
+  for (const exchange of [...trace.exchanges].reverse()) {
+    const response = exchange.response as { reply?: unknown; error?: unknown } | null
+    const reply = (response && typeof response === "object" && "reply" in response ? response.reply : response) as { error?: unknown } | null
+    const error = reply && typeof reply === "object" ? (reply.error as { type?: string; code?: string; message?: string; headers?: Record<string, string> } | null | undefined) : null
+    if (!error || typeof error !== "object") continue
+    if (!BUSY_CODES.has(error.code ?? "") && !BUSY_CODES.has(error.type ?? "")) return null
+    const afterMs = Number(error.headers?.["retry-after-ms"]) || Number(error.headers?.["retry-after"]) * 1000 || OVERLOADED_WAIT_MS
+    return new ModelLimitError(`OpenAI's servers turned the request away (${error.code ?? error.type}): ${error.message ?? "try again later"}`, Date.now() + afterMs, "overloaded")
+  }
+  return null
 }
 
 /** The server's own words for a refused request, e.g. "You've hit your usage limit ... try again at 8:40 AM." */

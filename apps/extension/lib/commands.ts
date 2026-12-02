@@ -1133,7 +1133,7 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
   return ok([
     `BATCH ENDED: ${batch.submitted} of ${count} submitted${question ? ` (${question})` : ""} in ${took}${batch.submitted ? `, ${Math.round(seconds / batch.submitted)}s per script` : ""}. Submitted this session: ${state.submitted}.`,
     ...(marks.length ? [`Marks given: ${tally(marks)}.`] : []),
-    ...(waited.times ? [`Waited ${Math.round(waited.ms / 60_000)} min at the ChatGPT usage limit (${waited.times} time(s)).`] : []),
+    ...(waited.times ? [`Waited ${Math.round(waited.ms / 60_000)} min for ChatGPT (its usage limit or overloaded servers, ${waited.times} time(s)).`] : []),
     ...(waited.retries ? [`Solved again after a failed solve ${waited.retries} time(s).`] : []),
     ...(unconfirmed.length ? [`NOT CONFIRMED (never sent again; name these in your report): ${unconfirmed.join(", ")}.`] : []),
     ...ending,

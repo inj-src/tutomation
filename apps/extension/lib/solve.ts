@@ -5,7 +5,7 @@ import { createFxAgent } from "libfx/browser"
 import { activity } from "./activity"
 import type { Flow } from "./messages"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
-import { failFastFetch, MODEL_REPLY_MS, ModelLimitError, NO_REPLY } from "./model-limits"
+import { failFastFetch, MODEL_REPLY_MS, ModelLimitError, NO_REPLY, serverRefusal } from "./model-limits"
 import { solverModel } from "./settings"
 
 /** The CLI proxy's client key, from `WXT_CLIPROXY_API_KEY` in apps/extension/.env.local (not committed). */
@@ -214,12 +214,15 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
       }
     } catch (error) {
       // Ending the turn after `finish` is expected; anything else is a real failure.
-      if (!solver.result()) throw stuckWhy ? new ModelLimitError(stuckWhy, resetAt) : error
+      if (!solver.result()) throw stuckWhy ? new ModelLimitError(stuckWhy, resetAt) : (serverRefusal(await recorder.finish()) ?? error)
     }
     const ended = await turn.result.catch((error: unknown) => ({ stopReason: "error", error: { message: String(error) }, usage: undefined }))
     const result = solver.result()
     if (!result) {
       if (stuckWhy) throw new ModelLimitError(stuckWhy, resetAt)
+      // Overloaded servers are waited out like the usage limit, not counted as a failed solve.
+      const refused = serverRefusal(await recorder.finish())
+      if (refused) throw refused
       throw new Error(`The solver stopped without finishing (${ended.stopReason}${ended.error ? `: ${ended.error.message}` : ""}).`)
     }
     const rendering = Date.now()

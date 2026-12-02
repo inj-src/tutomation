@@ -56,9 +56,15 @@ export async function keepRun(run: Omit<KeptRun, "savedAt">) {
   }
 }
 
-/** Dev build only: the runs server writes the run to `runs/`. Quiet when it is not running. */
-async function sendToDisk(run: KeptRun) {
+/** Dev build only: a failed solve goes to the training dataset, not to `runs/` or this store. */
+export async function keepFailedRun(run: Omit<KeptRun, "savedAt">) {
+  if (import.meta.env.DEV) await sendToDisk({ ...run, savedAt: new Date().toISOString() }, true)
+}
+
+/** Dev build only: the runs server writes the run to `runs/` (a failed one to the dataset only). Quiet when it is not running. */
+async function sendToDisk(run: KeptRun, failed = false) {
   const form = new FormData()
+  if (failed) form.append("failed", "1")
   const file = (f: KeptFile) => new File([f.bytes as Uint8Array<ArrayBuffer>], f.name)
   form.append("run", JSON.stringify({ id: run.id, entry: run.entry, flow: run.flow, maxMarks: run.maxMarks, savedAt: run.savedAt }))
   form.append("reference", file(run.reference))

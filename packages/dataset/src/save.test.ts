@@ -3,7 +3,9 @@ import pg from "pg"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { openDataset, type Dataset } from "./db"
-import { saveAttempt, saveDecisions, type AttemptCapture } from "./save"
+import { createHash } from "node:crypto"
+
+import { saveAttempt, saveDecisions, saveDriverCalls, saveDriverEvents, saveFile, type AttemptCapture } from "./save"
 import { DEFAULT_DATABASE_URL } from "./url"
 
 /** A throwaway database next to the real one; the tests skip when Postgres is not reachable. */
@@ -29,7 +31,7 @@ describe.skipIf(!up)("saveAttempt", () => {
   let dataset: Dataset
   beforeAll(async () => {
     dataset = await openDataset(TEST_URL)
-    await dataset.db.execute(sql`truncate images, questions, scripts, attempts, attempt_images, exchanges, steps, decisions restart identity cascade`)
+    await dataset.db.execute(sql`truncate images, questions, scripts, attempts, attempt_images, exchanges, steps, decisions, driver_calls, driver_events, files restart identity cascade`)
   })
   afterAll(() => dataset?.close())
 
@@ -83,5 +85,31 @@ describe.skipIf(!up)("saveAttempt", () => {
     const entry = { at: "2026-12-01T10:06:00.000Z", scriptId: "42", entry: "1~2~3~1~10~1", decision: "approve", solverMarks: 1.5, auto: false, submitted: true }
     expect(await saveDecisions(dataset, [entry, { bad: true } as never])).toBe(1)
     expect(await saveDecisions(dataset, [entry])).toBe(0)
+  })
+
+  it("saves a driver call once, filling in its request and reply later, with the images it names", async () => {
+    const call = { at: "2026-12-01T10:08:00.000Z", model: "gpt-6.1-terra-low", messages: 4, sent: 3, ms: 900 }
+    expect(await saveDriverCalls(dataset, [call])).toBe(1)
+    const data = Buffer.from([1, 2, 3]).toString("base64")
+    const hash = createHash("sha256").update(Buffer.from([1, 2, 3])).digest("hex")
+    const lying = { sha256: "0".repeat(64), mime: "image/png", data }
+    expect(await saveDriverCalls(dataset, [{ ...call, request: { prompt: [`sha256:${hash}`] }, response: { text: "ok" } }], [{ sha256: hash, mime: "image/png", data }, lying])).toBe(0)
+    const [row] = (await dataset.db.execute(sql`select request, response, raw->>'ms' as ms from driver_calls`)).rows
+    expect(row).toEqual({ request: { prompt: [`sha256:${hash}`] }, response: { text: "ok" }, ms: "900" })
+    const shown = (await dataset.db.execute(sql`select sha256 from images where sha256 in (${hash}, ${lying.sha256})`)).rows
+    expect(shown).toEqual([{ sha256: hash }])
+  })
+
+  it("saves a driver log line once", async () => {
+    const line = { at: "2026-12-01T10:09:00.000Z", kind: "reply", text: "Submitted." }
+    expect(await saveDriverEvents(dataset, [line, line, { at: "bad", kind: "x", text: "y" }])).toBe(1)
+    expect(await saveDriverEvents(dataset, [line])).toBe(0)
+  })
+
+  it("keeps a file by its path, replacing it when saved again", async () => {
+    await saveFile(dataset, { path: "judge/a.json", mime: "application/json", bytes: new TextEncoder().encode("{}") })
+    await saveFile(dataset, { path: "judge/a.json", mime: "application/json", bytes: new TextEncoder().encode("[1]") })
+    const rows = (await dataset.db.execute(sql`select bytes, data from files`)).rows
+    expect(rows).toEqual([{ bytes: 3, data: Buffer.from("[1]").toString("base64") }])
   })
 })

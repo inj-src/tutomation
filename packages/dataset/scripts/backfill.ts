@@ -2,7 +2,9 @@
  * Imports the repo's `runs/` folders into the dataset: each question, script and
  * page, the extension's grade (extension/solution.json, its trace when saved),
  * every prototype variant (v3/<variant>/result.json and transcript.md), and the
- * older captures' own metadata. Safe to run again: saved attempts are skipped.
+ * older captures' own metadata. Every other file under runs/ (the eval folders,
+ * stray figures) goes into `files`, and driver-log.jsonl's lines into
+ * `driver_events`. Safe to run again: saved attempts are skipped.
  *
  *   pnpm --filter @repo/dataset backfill [--runs <dir>] [--reference-dir <dir of U<set>-Q<serial>-v<version>.md> --reference-exam <examId>]
  *
@@ -15,14 +17,25 @@ import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 
 import { openDataset } from "../src/db"
-import { saveAttempt, type AttemptCapture, type ImageFile } from "../src/save"
+import { saveAttempt, saveDriverEvents, saveFile, type AttemptCapture, type ImageFile } from "../src/save"
 import type { Trace } from "../src/trace"
 
 const REPO = resolve(import.meta.dirname, "../../..")
 const { values: args } = parseArgs({ options: { runs: { type: "string", default: join(REPO, "runs") }, "reference-dir": { type: "string" }, "reference-exam": { type: "string" } } })
 if (args["reference-dir"] && !args["reference-exam"]) throw new Error("--reference-dir needs --reference-exam: the exam its questions are from.")
 
-const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" }
+const MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  json: "application/json",
+  jsonl: "application/jsonl",
+  md: "text/markdown",
+  txt: "text/plain",
+  html: "text/html",
+  csv: "text/csv",
+}
 const mimeOf = (name: string) => MIME[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream"
 const image = async (path: string): Promise<ImageFile> => ({ mime: mimeOf(path), bytes: new Uint8Array(await readFile(path)) })
 const json = async (path: string) => JSON.parse(await readFile(path, "utf8")) as Record<string, any>
@@ -47,13 +60,49 @@ async function traceIn(dir: string): Promise<Trace | null> {
   return { exchanges: saved.exchanges, steps: saved.steps, images }
 }
 
+/** The question's HTML and Markdown, when the extension read them from the page. */
+async function questionTextIn(dir: string) {
+  const path = join(dir, "extension", "question.json")
+  if (!existsSync(path)) return null
+  const { questionHtml, answerHtml, styles, markdown, ...meta } = await json(path)
+  return { markdown: (markdown as string) ?? null, html: { questionHtml, answerHtml: answerHtml ?? null, styles: styles ?? "", meta } }
+}
+
+/** Files under a folder, as paths relative to `runs/`. */
+async function walk(dir: string): Promise<string[]> {
+  const out: string[] = []
+  for (const entry of await readdir(join(args.runs, dir), { withFileTypes: true })) {
+    const path = dir ? join(dir, entry.name) : entry.name
+    if (entry.isDirectory()) out.push(...(await walk(path)))
+    else if (entry.isFile()) out.push(path)
+  }
+  return out
+}
+
+/** What the attempts already hold; anything else in a script folder is kept as a file. */
+const IMPORTED = [
+  /^metadata\.json$/,
+  /^reference\.\w+$/,
+  /^student-script-(original|evaluated)-\d+\.\w+$/,
+  /^extension(-[^/]+)?\/(solution|trace|question)\.json$/,
+  /^extension(-[^/]+)?\/(annotated|trace-img)-\d+\.\w+$/,
+  /^v3\/[^/]+\/(result\.json|transcript\.md|page-\d+\.\w+)$/,
+]
+
 const dataset = await openDataset()
-const counts = { folders: 0, skipped: 0, saved: 0, again: 0, failed: 0 }
+const counts = { folders: 0, skipped: 0, saved: 0, again: 0, failed: 0, files: 0, driverEvents: 0 }
+
+async function keepFile(path: string) {
+  const full = join(args.runs, path)
+  await saveFile(dataset, { path, mime: mimeOf(path), bytes: new Uint8Array(await readFile(full)), modifiedAt: (await stat(full)).mtime })
+  counts.files++
+}
 
 for (const folder of (await readdir(args.runs)).sort()) {
   const dir = join(args.runs, folder)
   if (!existsSync(join(dir, "metadata.json"))) continue
   const metadata = await json(join(dir, "metadata.json"))
+  for (const path of await walk(folder)) if (!IMPORTED.some((r) => r.test(path.slice(folder.length + 1)))) await keepFile(path)
   const names = await readdir(dir)
   const reference = names.find((n) => n.startsWith("reference."))
   const pages = numbered(names, "student-script-original-")
@@ -63,8 +112,16 @@ for (const folder of (await readdir(args.runs)).sort()) {
     continue
   }
   counts.folders++
+  const text = await questionTextIn(dir)
   const base = {
-    question: { key: String(metadata.evaluationKey), flow: metadata.flow ?? null, maxMarks: metadata.maxScore ?? null, reference: await image(join(dir, reference)), questionMd: await questionMd(String(metadata.evaluationKey)) },
+    question: {
+      key: String(metadata.evaluationKey),
+      flow: metadata.flow ?? null,
+      maxMarks: metadata.maxScore ?? null,
+      reference: await image(join(dir, reference)),
+      questionMd: (await questionMd(String(metadata.evaluationKey))) ?? text?.markdown ?? null,
+      html: text?.html ?? null,
+    },
     script: { portalId, pages: await Promise.all(pages.map((p) => image(join(dir, p)))), folder },
   }
   const captures: AttemptCapture[] = []
@@ -154,6 +211,29 @@ for (const folder of (await readdir(args.runs)).sort()) {
     }
   }
   if (counts.folders % 100 === 0) console.log(JSON.stringify(counts))
+}
+
+// Everything outside the script folders: eval results, reviews and the driver's log, kept whole.
+for (const entry of (await readdir(args.runs)).sort()) {
+  if (existsSync(join(args.runs, entry, "metadata.json"))) continue
+  const isDir = (await stat(join(args.runs, entry))).isDirectory()
+  for (const path of isDir ? await walk(entry) : [entry]) await keepFile(path)
+}
+
+// The driver's log, line by line: what it was told, said and ran, and the nudges.
+const driverLog = join(args.runs, "driver-log.jsonl")
+if (existsSync(driverLog)) {
+  const events = (await readFile(driverLog, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line) as { at: string; kind: string; text: string }]
+      } catch {
+        return []
+      }
+    })
+  counts.driverEvents = await saveDriverEvents(dataset, events)
 }
 
 console.log(JSON.stringify(counts))

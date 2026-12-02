@@ -37,6 +37,12 @@ export const questions = pgTable("questions", {
   referenceSha: text("reference_sha").references(() => images.sha256),
   /** The question and sample answer as Markdown (Bangla in Unicode, maths in LaTeX), when converted. */
   questionMd: text("question_md"),
+  /** The question and sample answer as the portal served them, with the page's font styles. */
+  questionHtml: text("question_html"),
+  answerHtml: text("answer_html"),
+  styles: text("styles"),
+  /** How the Markdown was made: fonts seen, formulas without TeX, figures. */
+  textMeta: jsonb("text_meta"),
   createdAt: created(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 })
@@ -191,3 +197,52 @@ export const decisions = pgTable(
   },
   (t) => [unique("decisions_once").on(t.portalId, t.at), index("decisions_question").on(t.questionKey)],
 )
+
+/** Each request the driver (the fx terminal's model) made, and its reply. */
+export const driverCalls = pgTable(
+  "driver_calls",
+  {
+    id: serial("id").primaryKey(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    model: text("model").notNull(),
+    /** Messages fx sent, and how many went to the model after trimming old turns. */
+    messages: integer("messages"),
+    sent: integer("sent"),
+    firstOutputMs: integer("first_output_ms"),
+    ms: integer("ms"),
+    tokens: jsonb("tokens"),
+    error: text("error"),
+    /** The prompt as sent (images as `sha256:<hash>`), the tools and the settings; absent for calls from before 2026-12-02. */
+    request: jsonb("request"),
+    /** The reply: its text, reasoning and the stream's other parts (tool calls, usage). */
+    response: jsonb("response"),
+    raw: jsonb("raw").notNull(),
+    createdAt: created(),
+  },
+  (t) => [unique("driver_calls_once").on(t.at, t.model)],
+)
+
+/** The driver's log: what it was told and said, the calls, and the nudges typed into its terminal. */
+export const driverEvents = pgTable(
+  "driver_events",
+  {
+    /** SHA-256 of the time, kind and text: the same line is saved once. */
+    hash: text("hash").primaryKey(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    kind: text("kind").notNull(),
+    text: text("text").notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("driver_events_at").on(t.at)],
+)
+
+/** Any other file kept for later: eval results and reviews under runs/, by their path there. */
+export const files = pgTable("files", {
+  path: text("path").primaryKey(),
+  mime: text("mime").notNull(),
+  bytes: integer("bytes").notNull(),
+  /** Base64. */
+  data: text("data").notNull(),
+  modifiedAt: timestamp("modified_at", { withTimezone: true }),
+  createdAt: created(),
+})

@@ -10,29 +10,39 @@ scripts: it stays on this machine and is never committed or uploaded.
   `packages/dataset` (Drizzle); migrations run on connect.
 - **What fills it:**
   - The runs server (`apps/extension/dev/runs-server.ts`, started by `pnpm dev`)
-    saves every graded script the dev build sends. It also saves each decision
-    log line, and the side panel sends the whole log once on start.
+    saves every graded script the dev build sends, and every solve that failed
+    (dataset only, no folder). It also saves each decision log line, each
+    driver model call with its whole request and reply, each driver log line
+    and nudge; the side panel sends the kept decision log and driver calls once
+    on start.
   - `pnpm --filter @repo/dataset backfill` imports the `runs/` folders: the
     extension's grades, earlier attempts a re-solve kept (`extension-<time>/`),
-    prototype variants (`v3/`) and older captures. Running it again skips what
-    is already saved.
+    prototype variants (`v3/`) and older captures. Every other file under
+    `runs/` (the eval folders, stray figures, `driver-log.jsonl`) goes into
+    `files`, and the driver log's lines into `driver_events`. Running it again
+    skips what is already saved.
 
 ## Tables
 
 | Table | One row per |
 |---|---|
 | `images` | image, by SHA-256 of its bytes, base64 in `data` |
-| `questions` | portal question key; latest screenshot, Markdown when converted |
+| `questions` | portal question key; latest screenshot; the question and sample answer as the page served them (HTML and its font styles) and as Markdown (Bangla in Unicode, maths in TeX) |
 | `scripts` | student script for a question; its page images in order |
 | `attempts` | grading: model, marks, summary, confidence, flags, marks on the pages with boxes, metrics, tokens, note of a re-solve, git commit, the whole `solution.json` or `result.json` |
 | `attempt_images` | annotated page, or image sent in a model request |
 | `exchanges` | model request (images as `sha256:<hash>`) and its completed reply, exactly as sent and received |
 | `steps` | tool call with its input and result, and the model's text, as the agent saw them |
 | `decisions` | decision log line: approve, re-solve or skip; `auto` means yolo approved it, not a person |
+| `driver_calls` | driver (fx terminal) model call: timings, tokens, the prompt as sent (images as `sha256:<hash>`), tools and settings, and the reply's text, reasoning and tool calls |
+| `driver_events` | driver log line: what it was told and said, each call, each nudge |
+| `files` | any other file kept from `runs/`, base64, by its path there |
 
 Attempts before this dataset existed have no `exchanges` or `steps`, and many
 lack the model (solution.json recorded it from late November). The prototype's
-attempts keep their transcript in `attempts.transcript`.
+attempts keep their transcript in `attempts.transcript`. The question's HTML
+and Markdown are read from the page from 2 December on, once per question per
+side panel session; driver calls before that day have no request or reply.
 
 ## Examples
 

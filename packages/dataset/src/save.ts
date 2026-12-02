@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { sql } from "drizzle-orm"
 
 import type { Dataset } from "./db"
-import { attemptImages, attempts, decisions, exchanges, images, questions, scripts, steps } from "./schema"
+import { attemptImages, attempts, decisions, driverCalls, driverEvents, exchanges, files, images, questions, scripts, steps } from "./schema"
 import type { Trace } from "./trace"
 
 export interface ImageFile {
@@ -18,6 +18,8 @@ export interface AttemptCapture {
     maxMarks?: number | null
     reference: ImageFile
     questionMd?: string | null
+    /** The question as the page served it (the extension's `QuestionText`, less its Markdown). */
+    html?: { questionHtml: string; answerHtml: string | null; styles: string; meta: unknown } | null
   }
   script: { portalId: string; pages: ImageFile[]; folder?: string | null }
   attempt: {
@@ -80,7 +82,23 @@ export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Pro
     const [referenceSha] = await putImages(tx, [question.reference])
     await tx
       .insert(questions)
-      .values({ key: question.key, examId, courseId, subjectId, set: numberOr(set), serial: numberOr(serial), version: numberOr(version), flow: question.flow, maxMarks: question.maxMarks, referenceSha, questionMd: question.questionMd })
+      .values({
+        key: question.key,
+        examId,
+        courseId,
+        subjectId,
+        set: numberOr(set),
+        serial: numberOr(serial),
+        version: numberOr(version),
+        flow: question.flow,
+        maxMarks: question.maxMarks,
+        referenceSha,
+        questionMd: question.questionMd,
+        questionHtml: question.html?.questionHtml,
+        answerHtml: question.html?.answerHtml,
+        styles: question.html?.styles,
+        textMeta: question.html?.meta,
+      })
       .onConflictDoUpdate({
         target: questions.key,
         set: {
@@ -88,6 +106,10 @@ export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Pro
           flow: sql`coalesce(excluded.flow, ${questions.flow})`,
           maxMarks: sql`coalesce(excluded.max_marks, ${questions.maxMarks})`,
           questionMd: sql`coalesce(excluded.question_md, ${questions.questionMd})`,
+          questionHtml: sql`coalesce(excluded.question_html, ${questions.questionHtml})`,
+          answerHtml: sql`coalesce(excluded.answer_html, ${questions.answerHtml})`,
+          styles: sql`coalesce(excluded.styles, ${questions.styles})`,
+          textMeta: sql`coalesce(excluded.text_meta, ${questions.textMeta})`,
           updatedAt: sql`now()`,
         },
       })
@@ -181,4 +203,82 @@ export async function saveDecisions({ db }: Dataset, entries: DecisionEntry[]) {
   if (!rows.length) return 0
   const saved = await db.insert(decisions).values(rows).onConflictDoNothing().returning({ id: decisions.id })
   return saved.length
+}
+
+/** One driver call (`DriverCall` in apps/extension/lib/log.ts), with its request and reply when recorded. */
+export interface DriverCallEntry {
+  at: string
+  model: string
+  messages?: number
+  sent?: number
+  firstOutputMs?: number | null
+  ms?: number
+  tokens?: unknown
+  error?: string
+  request?: unknown
+  response?: unknown
+}
+
+export interface DriverImage {
+  sha256: string
+  mime: string
+  /** Base64. */
+  data: string
+}
+
+/**
+ * Saves driver calls; a call already saved gains its request and reply if it had none.
+ * `images` are the ones their requests name as `sha256:<hash>`, base64. Resolves to how many calls were new.
+ */
+export async function saveDriverCalls({ db }: Dataset, entries: DriverCallEntry[], shown: DriverImage[] = []) {
+  const valid = shown.filter((i) => i && /^[0-9a-f]{64}$/.test(i.sha256) && typeof i.mime === "string" && typeof i.data === "string")
+  for (const image of valid) {
+    const bytes = Buffer.from(image.data, "base64")
+    if (sha256(bytes) !== image.sha256) continue
+    await db.insert(images).values({ sha256: image.sha256, mime: image.mime, bytes: bytes.length, data: image.data }).onConflictDoNothing()
+  }
+  const rows = withoutNul(entries)
+    .filter((e) => e && typeof e.model === "string" && !Number.isNaN(Date.parse(e.at)))
+    .map(({ request, response, ...call }) => ({
+      at: new Date(call.at),
+      model: call.model,
+      messages: call.messages,
+      sent: call.sent,
+      firstOutputMs: call.firstOutputMs,
+      ms: call.ms,
+      tokens: call.tokens,
+      error: call.error,
+      request,
+      response,
+      raw: call,
+    }))
+  let saved = 0
+  for (const row of rows) {
+    const [inserted] = await db
+      .insert(driverCalls)
+      .values(row)
+      .onConflictDoUpdate({
+        target: [driverCalls.at, driverCalls.model],
+        set: { request: sql`coalesce(${driverCalls.request}, excluded.request)`, response: sql`coalesce(${driverCalls.response}, excluded.response)` },
+      })
+      .returning({ fresh: sql<boolean>`xmax = 0` })
+    if (inserted?.fresh) saved++
+  }
+  return saved
+}
+
+/** Saves driver log lines and nudges; the same line is saved once. Resolves to how many were new. */
+export async function saveDriverEvents({ db }: Dataset, events: { at: string; kind: string; text: string }[]) {
+  const rows = withoutNul(events)
+    .filter((e) => e && typeof e.kind === "string" && typeof e.text === "string" && !Number.isNaN(Date.parse(e.at)))
+    .map((e) => ({ hash: createHash("sha256").update(`${e.at}\n${e.kind}\n${e.text}`).digest("hex"), at: new Date(e.at), kind: e.kind, text: e.text }))
+  let saved = 0
+  for (let i = 0; i < rows.length; i += 500) saved += (await db.insert(driverEvents).values(rows.slice(i, i + 500)).onConflictDoNothing().returning({ hash: driverEvents.hash })).length
+  return saved
+}
+
+/** Saves (or replaces) a file kept for later, by its path under runs/. */
+export async function saveFile({ db }: Dataset, file: { path: string; mime: string; bytes: Uint8Array; modifiedAt?: Date }) {
+  const row = { path: file.path, mime: file.mime, bytes: file.bytes.length, data: Buffer.from(file.bytes).toString("base64"), modifiedAt: file.modifiedAt }
+  await db.insert(files).values(row).onConflictDoUpdate({ target: files.path, set: { mime: row.mime, bytes: row.bytes, data: row.data, modifiedAt: row.modifiedAt } })
 }

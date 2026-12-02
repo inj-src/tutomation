@@ -6,7 +6,7 @@ type JSONValue = null | string | number | boolean | JSONValue[] | { [key: string
 import { activity } from "./activity"
 import { trimPrompt } from "./driver-context"
 import { driverBusy } from "./driver-inbox"
-import { logDriver } from "./driver-link"
+import { logDriver, sendDriverCalls } from "./driver-link"
 import { appendDriverCall, type DriverCall } from "./log"
 import { failFastFetch, MODEL_REPLY_MS, NO_REPLY } from "./model-limits"
 import { freshCredentials } from "./chatgpt-auth"
@@ -69,6 +69,9 @@ async function languageModel(request: Request) {
   const last = body.prompt.at(-1)
   if (last?.role === "user") logDriver("user", textOf(last.content))
   let reply = ""
+  let reasoning = ""
+  // The stream's parts other than text and reasoning deltas (tool calls, finish and usage, response metadata), for the dataset.
+  const parts: unknown[] = []
   const started = Date.now()
   const idle = driverBusy()
   let answering = false
@@ -90,6 +93,13 @@ async function languageModel(request: Request) {
     if (error) call.error = error
     logDriver("call", JSON.stringify(call))
     void appendDriverCall(call).catch(() => {})
+    sendDriverCalls([
+      {
+        ...call,
+        request: { prompt, tools: body.tools, toolChoice: body.toolChoice, maxOutputTokens: body.maxOutputTokens, temperature: body.temperature, topP: body.topP, reasoning: body.reasoning, providerOptions: body.providerOptions, effort: DRIVER_MODEL.effort },
+        response: { text: reply, reasoning, parts },
+      },
+    ])
   }
   const done = () => {
     clearInterval(tick)
@@ -154,7 +164,10 @@ async function languageModel(request: Request) {
             const u = (part as { usage?: { inputTokens?: { total?: number; cacheRead?: number }; outputTokens?: { total?: number; reasoning?: number } } }).usage
             if (u) call.tokens = { input: u.inputTokens?.total ?? null, cacheRead: u.inputTokens?.cacheRead ?? null, output: u.outputTokens?.total ?? null, reasoning: u.outputTokens?.reasoning ?? null }
           }
-          if (part.type === "text-delta") reply += (part as { delta?: string; textDelta?: string }).delta ?? (part as { textDelta?: string }).textDelta ?? ""
+          const delta = (part as { delta?: string; textDelta?: string }).delta ?? (part as { textDelta?: string }).textDelta ?? ""
+          if (part.type === "text-delta") reply += delta
+          else if (part.type === "reasoning-delta") reasoning += delta
+          else if (part.type !== "tool-input-delta" && part.type !== "raw") parts.push(part)
           if (part.type === "text-delta" || part.type.startsWith("tool-")) {
             answering = true
             activity.set(null)

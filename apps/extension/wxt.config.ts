@@ -33,7 +33,7 @@ export default defineConfig({
   manifest: ({ command }) => ({
     name: command === "serve" ? "Dev: Tutomation" : "Tutomation",
     description: "Agent-first assistant for Udvash script evaluation",
-    permissions: ["sidePanel", "tabs", "storage"],
+    permissions: ["sidePanel", "tabs", "storage", "scripting"],
     host_permissions: [
       "https://teacher.udvash-unmesh.com/*",
       "https://ums-public-saq.s3-ap-southeast-1.amazonaws.com/*",

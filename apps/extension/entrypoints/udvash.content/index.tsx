@@ -22,6 +22,7 @@ import {
   type SubmitPage,
   type Viewport,
 } from "@/lib/messages"
+import { readQuestionText } from "@/lib/question-text"
 
 /**
  * Runs in the teacher's Udvash tab, with their session. Reads pages and makes
@@ -60,6 +61,8 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
     case "hide-reference":
       hideReference()
       return null
+    case "read-question":
+      return readQuestion()
     case "viewport":
       return viewport()
     case "scroll-to":
@@ -326,6 +329,14 @@ async function readEvaluation(includeReference = true): Promise<Evaluation> {
     referenceRect: includeReference ? await showReference() : null,
     redirectMsg: new URLSearchParams(location.search).get("redirectMsg"),
   }
+}
+
+/** The question and the sample answer (when shown) as HTML and Markdown; null when the page has no question. */
+function readQuestion() {
+  const answer = document.querySelector<HTMLElement>("#toggleCE")
+  const question = document.querySelector(".questionResize") ?? document.querySelector("#SampleAns")?.closest("thead") ?? null
+  if (!question) return null
+  return readQuestionText(question, answer && getComputedStyle(answer).display !== "none" ? answer : null)
 }
 
 const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))

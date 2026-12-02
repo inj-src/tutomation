@@ -4,6 +4,7 @@
  * the runs server, for the training dataset (dev/runs-server.ts).
  */
 import { RUNS_URL } from "../dev/runs-url"
+import { sendDriverCalls } from "./driver-link"
 
 const KEY = "decision-log"
 const MAX_ENTRIES = 5000
@@ -64,6 +65,11 @@ const MAX_DRIVER_CALLS = 3000
 export async function appendDriverCall(call: DriverCall) {
   const calls = ((await browser.storage.local.get(DRIVER_KEY))[DRIVER_KEY] as DriverCall[] | undefined) ?? []
   await browser.storage.local.set({ [DRIVER_KEY]: [...calls, call].slice(-MAX_DRIVER_CALLS) })
+}
+
+/** Dev build only: sends the kept driver calls once, so calls from before the dataset existed reach it too (without their requests). */
+export async function sendDriverCallLog() {
+  sendDriverCalls(((await browser.storage.local.get(DRIVER_KEY))[DRIVER_KEY] as DriverCall[] | undefined) ?? [])
 }
 
 export async function appendLog(entry: LogEntry) {

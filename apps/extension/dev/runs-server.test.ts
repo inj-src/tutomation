@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import type { AttemptCapture } from "@repo/dataset"
 
-import { createRunsApp } from "./runs-server"
+import { createRunsApp, type DatasetStore } from "./runs-server"
 
 let dir: string
 beforeEach(async () => (dir = await mkdtemp(join(tmpdir(), "runs-"))))
@@ -20,6 +20,17 @@ const send = (app: ReturnType<typeof createRunsApp>, run: object, extra: (form: 
   form.append("output", new File([JSON.stringify({ result: { marks: 1.5 } })], "solution.json"))
   extra(form)
   return app.request("/runs", { method: "POST", body: form })
+}
+/** A dataset that keeps what it is given, for the tests. */
+function fakeDataset() {
+  const kept = { attempts: [] as AttemptCapture[], decisions: [] as unknown[], calls: [] as unknown[], events: [] as { kind: string; text: string }[] }
+  const store: DatasetStore = {
+    saveAttempt: async (c) => (kept.attempts.push(c), kept.attempts.length),
+    saveDecisions: async (e) => (kept.decisions.push(...e), e.length),
+    saveDriverCalls: async (e) => (kept.calls.push(...e), e.length),
+    saveDriverEvents: async (e) => (kept.events.push(...e), e.length),
+  }
+  return { store, kept }
 }
 const run = { id: "40100001", entry: "4010~101~1~2~4~1", flow: "saq", maxMarks: 2.5, savedAt: "2026-11-29T07:39:00.109Z" }
 
@@ -47,13 +58,15 @@ describe("runs server", () => {
   })
 
   it("saves the run and its trace to the dataset", async () => {
-    const saved: AttemptCapture[] = []
-    const app = createRunsApp(dir, { saveAttempt: async (c) => (saved.push(c), saved.length), saveDecisions: async (e) => e.length })
+    const { store, kept } = fakeDataset()
+    const saved = kept.attempts
+    const app = createRunsApp(dir, store)
     const trace = { exchanges: [{ seq: 0, atMs: 0, ms: 5, status: 200, url: "u", request: { input: ["sha256:ab"] }, response: { id: "r" } }], steps: [], images: [{ sha256: "ab", mime: "image/png", file: "trace-img-1.png" }] }
     const response = await send(app, run, (form) => {
       form.append("output", new File([new Uint8Array([4])], "annotated-1.jpg"))
       form.append("output", new File([JSON.stringify(trace)], "trace.json"))
       form.append("output", new File([new Uint8Array([9])], "trace-img-1.png"))
+      form.append("output", new File([JSON.stringify({ markdown: "## Question", questionHtml: "<div>q</div>", answerHtml: null, styles: "", fonts: ["SutonnyMJ"], untyped: 0, figures: 0 })], "question.json"))
     })
     expect(await response.json()).toMatchObject({ dataset: "saved" })
     const [capture] = saved
@@ -61,10 +74,34 @@ describe("runs server", () => {
     expect(capture!.script.pages.map((p) => [...p.bytes])).toEqual([[2], [3]])
     expect(capture!.attempt).toMatchObject({ source: "extension", result: { marks: 1.5 }, annotated: [{ mime: "image/jpeg" }] })
     expect(capture!.trace!.images.map((i) => [i.sha256, [...i.bytes]])).toEqual([["ab", [9]]])
+    expect(capture!.question).toMatchObject({ questionMd: "## Question", html: { questionHtml: "<div>q</div>", meta: { fonts: ["SutonnyMJ"] } } })
+  })
+
+  it("saves a failed solve to the dataset only, leaving the folder alone", async () => {
+    const { store, kept } = fakeDataset()
+    const app = createRunsApp(dir, store)
+    const response = await send(app, run, (form) => {
+      form.append("failed", "1")
+      form.set("output", new File([JSON.stringify({ result: null, failed: true, error: "The model stopped", solvedAt: run.savedAt })], "solution.json"))
+    })
+    expect(await response.json()).toEqual({ folder: null, dataset: "saved" })
+    expect(await readdir(dir)).toEqual([])
+    expect(kept.attempts[0]!.attempt).toMatchObject({ result: null, error: "The model stopped" })
+  })
+
+  it("saves the driver's log lines, nudges and calls", async () => {
+    const { store, kept } = fakeDataset()
+    const app = createRunsApp(dir, store)
+    const headers = { host: "127.0.0.1:8732", "content-type": "application/json" }
+    await app.request("/driver/log", { method: "POST", headers, body: JSON.stringify({ kind: "reply", text: "Submitted." }) })
+    await app.request("/driver/nudge", { method: "POST", headers: { ...headers, "x-tutomation-nudge": "1" }, body: "continue" })
+    expect(await (await app.request("/driver/calls", { method: "POST", headers, body: JSON.stringify([{ at: run.savedAt, model: "m" }]) })).json()).toEqual({ saved: 1 })
+    expect(kept.events.map((e) => [e.kind, e.text])).toEqual([["reply", "Submitted."], ["nudge", "continue"]])
+    expect(kept.calls).toHaveLength(1)
   })
 
   it("saves decision log lines sent by the extension only", async () => {
-    const app = createRunsApp(dir, { saveAttempt: async () => 1, saveDecisions: async (e) => e.length })
+    const app = createRunsApp(dir, fakeDataset().store)
     const post = (headers: Record<string, string>) => app.request("/decisions", { method: "POST", headers: { host: "127.0.0.1:8732", "content-type": "application/json", ...headers }, body: JSON.stringify([{ at: run.savedAt }]) })
     expect(await (await post({ origin: "chrome-extension://abc" })).json()).toEqual({ saved: 1 })
     expect((await post({ origin: "https://example.com" })).status).toBe(403)

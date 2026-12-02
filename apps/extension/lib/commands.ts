@@ -10,8 +10,10 @@ import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
 import { LIMIT_MAX_WAIT_MS, LIMIT_RETRY_MS, ModelLimitError } from "./model-limits"
 import { yoloMode } from "./settings"
-import { keepRun } from "./runs"
+import { keepFailedRun, keepRun } from "./runs"
 import { solveScript, toBase64, type SolveMetrics, type SolveOutput } from "./solve"
+import { tagMathTex } from "./math-tex"
+import type { QuestionText } from "./question-text"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
@@ -39,6 +41,8 @@ const state = {
   unconfirmed: [] as string[],
   /** Question + sample answer PNG cached by stable `evaluation.key`, so scripts 2..N skip scroll-capture. */
   references: new Map<string, Uint8Array>(),
+  /** The question as HTML and Markdown, per question key, read with its photo; for the dataset. */
+  questionTexts: new Map<string, QuestionText>(),
 }
 
 /**
@@ -354,6 +358,12 @@ async function letGo(tabId: number, expectId?: string): Promise<{ released: bool
   return released
 }
 
+/** The question's text for the dataset; never fails the scrape. Formulas get their TeX from the page's MathJax first. */
+async function readQuestion(tabId: number) {
+  await browser.scripting.executeScript({ target: { tabId }, world: "MAIN", func: tagMathTex }).catch(() => {})
+  return ask(tabId, { type: "read-question" }).catch(() => null)
+}
+
 async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, expectId?: string) {
   const scrapeStarted = Date.now()
   // First read without showing the reference so we can check the per-question reference cache.
@@ -370,6 +380,8 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
     if (withRef.id !== meta.id) throw new Error(`The tab switched to script ${withRef.id} during the scrape. Run the command again.`)
     try {
       if (withRef.referenceRect) reference = await captureRegion(tabId, withRef.referenceRect)
+      const text = await readQuestion(tabId)
+      if (text) state.questionTexts.set(meta.key, text)
     } finally {
       await ask(tabId, { type: "hide-reference" })
     }
@@ -385,6 +397,8 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
   const dir = `/run/${meta.id}`
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(`${dir}/reference.png`, reference)
+  const questionText = state.questionTexts.get(meta.key)
+  if (questionText) await fs.writeFile(`${dir}/question.json`, JSON.stringify(questionText))
   const pages: string[] = []
   await Promise.all(
     downloaded.map(async (image, i) => {
@@ -679,7 +693,21 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
   const script = JSON.parse(await fs.readFile(`${dir}/script.json`)) as { reference: string; pages: string[] }
   const reference = { bytes: await fs.readFileBuffer(script.reference), mimeType: mimeOf(script.reference) }
   const pages = await Promise.all(script.pages.map(async (path) => ({ path, bytes: await fs.readFileBuffer(path), mimeType: mimeOf(path) })))
-  const output = await solveScript({ scriptId: open.evaluation.id, flow: open.evaluation.flow, maxMarks: max, reference, pages, note, signal })
+  const kept = {
+    id: open.evaluation.id,
+    entry: open.evaluation.key,
+    flow: open.evaluation.flow,
+    maxMarks: max,
+    reference: { name: basename(script.reference), bytes: reference.bytes },
+    pages: pages.map((page) => ({ name: basename(page.path), bytes: page.bytes })),
+  }
+  const question = (await fs.exists(`${dir}/question.json`)) ? [{ name: "question.json", bytes: await fs.readFileBuffer(`${dir}/question.json`) }] : []
+  // A failed solve still goes to the dataset (dev build), with its error and how far it got.
+  const onFailure = ({ error, model, metrics, trace }: { error: string; model: string; metrics: SolveMetrics; trace: SolveOutput["trace"] }) => {
+    const failed = JSON.stringify({ result: null, failed: true, error, note, model, metrics, solvedAt: new Date().toISOString() })
+    void keepFailedRun({ ...kept, outputs: [{ name: "solution.json", bytes: new TextEncoder().encode(failed) }, ...traceFiles(trace), ...question] })
+  }
+  const output = await solveScript({ scriptId: open.evaluation.id, flow: open.evaluation.flow, maxMarks: max, reference, pages, note, signal, onFailure })
   const annotated: string[] = []
   for (const [i, bytes] of output.annotated.entries()) {
     const path = `${dir}/annotated-${i + 1}.jpg`
@@ -695,16 +723,12 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
   await fs.writeFile(`${dir}/solution.json`, solution)
   // A copy outlives the side panel; the dev build also writes it to runs/ (dev/runs-server.ts).
   void keepRun({
-    id: open.evaluation.id,
-    entry: open.evaluation.key,
-    flow: open.evaluation.flow,
-    maxMarks: max,
-    reference: { name: basename(script.reference), bytes: reference.bytes },
-    pages: pages.map((page) => ({ name: basename(page.path), bytes: page.bytes })),
+    ...kept,
     outputs: [
       { name: "solution.json", bytes: new TextEncoder().encode(solution) },
       ...output.annotated.map((bytes, i) => ({ name: `annotated-${i + 1}.jpg`, bytes })),
       ...traceFiles(output.trace),
+      ...question,
     ],
   })
 

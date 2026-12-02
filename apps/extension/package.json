@@ -15,6 +15,7 @@
     "eval:driver:serial": "vitest run --config vitest.eval.config.ts"
   },
   "dependencies": {
+    "@kovapdf/bijoy-unicode": "1.0.1",
     "@openai-oauth/ai-sdk": "2.0.0",
     "@openai-oauth/core": "2.0.0",
     "@repo/annotate": "workspace:*",

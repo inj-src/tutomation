@@ -61,6 +61,8 @@ export interface SolveInput {
   pages: { bytes: Uint8Array; mimeType: string }[]
   note?: string
   signal?: AbortSignal
+  /** A solve that failed, with how far it got: for the training dataset. */
+  onFailure?: (failure: { error: string; model: string; metrics: SolveMetrics; trace: Trace }) => void
 }
 
 export interface SolveOutput {
@@ -228,6 +230,11 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     const usage = ended.usage ?? { inputTokens: metrics.totals.input, cacheReadTokens: metrics.totals.cacheRead, outputTokens: metrics.totals.output, reasoningTokens: metrics.totals.reasoning }
     const trace = await recorder.finish()
     return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage, model: solverModelName(model), metrics, trace }
+  } catch (error) {
+    metrics.totalMs = Date.now() - started
+    const message = error instanceof Error ? error.message : String(error)
+    void recorder.finish().then((trace) => input.onFailure?.({ error: message, model: solverModelName(model), metrics, trace }))
+    throw error
   } finally {
     for (const call of open.values()) clearTimeout(call.timer)
     activity.set(null)

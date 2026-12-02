@@ -1,3 +1,4 @@
+import type { QuestionText } from "./question-text"
 /** Messages from the side panel to the content script on the Udvash tab, and their replies. */
 
 export type Flow = "saq" | "online-written"
@@ -111,6 +112,8 @@ export type Request =
   | { type: "release" }
   | { type: "read-evaluation"; includeReference?: boolean }
   | { type: "hide-reference" }
+  /** The question and sample answer as HTML and Markdown, for the dataset; read while the reference is shown. */
+  | { type: "read-question" }
   | { type: "viewport" }
   | { type: "scroll-to"; y: number }
   | { type: "show-approval"; approval: Approval }
@@ -128,6 +131,7 @@ export interface Replies {
   release: { released: boolean; message: string }
   "read-evaluation": Evaluation
   "hide-reference": null
+  "read-question": QuestionText | null
   viewport: Viewport
   "scroll-to": Viewport
   "show-approval": null

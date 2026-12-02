@@ -142,19 +142,19 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   }
   const open = new Map<number, { at: number; first: number | null; timer: ReturnType<typeof setTimeout> }>()
   const toolsOpen = new Map<string, { name: string; page: number | null; at: number }>()
-  const cached = withPromptCacheKey(limitedFetch, await questionCacheKey(solverModelName(model), input.reference.bytes))
   const recorder = createTraceRecorder(started)
+  // Recorded innermost, so the trace holds each request exactly as sent, cache key included.
+  const cached = withPromptCacheKey(recorder.fetch(limitedFetch), await questionCacheKey(solverModelName(model), input.reference.bytes))
   const agent = createFxAgent({
     name: "solver",
     ...solverProvider(model, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
-    fetch: recorder.fetch((request, init) =>
+    fetch: (request, init) =>
       cached(request, init).catch((error: unknown) => {
         if (error instanceof ModelLimitError) giveUp(error.message, error.resetAt)
         throw error
       }),
-    ),
     hooks: {
       onEvent(event) {
         const now = event.timestamp

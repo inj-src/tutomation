@@ -73,4 +73,11 @@ describe("trace", () => {
     const trace = await recorder.finish()
     expect(trace.exchanges[0]!.response).toEqual({ unfinished: true, reply: { raw: '{"partial"', truncated: false } })
   }, 10_000)
+
+  it("records a request handed over as a Request, as the cache key wrapper does", async () => {
+    const recorder = createTraceRecorder()
+    const fetch = recorder.fetch(async () => new Response("{}"))
+    await (await fetch(new Request("https://example.test/responses", { method: "POST", body: JSON.stringify({ prompt_cache_key: "k" }) }))).text()
+    expect((await recorder.finish()).exchanges[0]!.request).toEqual({ prompt_cache_key: "k" })
+  })
 })

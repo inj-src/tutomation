@@ -43,6 +43,9 @@ lack the model (solution.json recorded it from late November). The prototype's
 attempts keep their transcript in `attempts.transcript`. The question's HTML
 and Markdown are read from the page from 2 December on, once per question per
 side panel session; driver calls before that day have no request or reply.
+The first extension traces (2 December, before the fix in `3ebf53f`) have
+`exchanges` with only their URL, status and timing: the request and reply
+were not read.
 
 ## Examples
 

@@ -144,6 +144,7 @@ type Fs = {
   exists(path: string): Promise<boolean>
   readFile(path: string): Promise<string>
   readFileBuffer(path: string): Promise<Uint8Array>
+  rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
 }
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1)
@@ -847,7 +848,11 @@ async function runSubmit({ open, fs, signal, via = "driver" }: { open: OpenScrip
     const sending = Date.now()
     const { submitted, result } = await submitToPortal(open, payload, auto)
     const cycleMs = lastSubmitAt === null ? null : Date.now() - lastSubmitAt
-    if (submitted) lastSubmitAt = Date.now()
+    if (submitted) {
+      lastSubmitAt = Date.now()
+      // The in-memory workspace holds 1 GB: a sent script's files go (its copies were kept when it was solved).
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
     // The record waits for nothing: the next script can start while it is saved.
     void appendLog({ ...logged, submitted, submitMs: Date.now() - sending, cycleMs }).catch(() => {})
     return result
@@ -1098,10 +1103,12 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
       // the submit itself checks that, a moment later.
       if (!(await yoloMode())) await confirmOpen(open)
       const before = state.submitted
+      // Read before the submit: a sent script's files are deleted.
+      const given = (JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution).result.marks
       const result = await runSubmit({ open, fs, signal, via: "batch" })
       if (state.submitted > before) {
         batch.submitted++
-        marks.push((JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution).result.marks)
+        marks.push(given)
       }
       // Go on only to the next script of the same question, which Submit & Next opened and the account now runs.
       const next = state.open

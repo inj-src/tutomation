@@ -1,4 +1,5 @@
 import { createSolver, DEFAULT_SOLVER_OPTIONS, firstScaleOf, questionCacheKey, solverModelName, solverProvider, withPromptCacheKey, type Canvas, type Platform, type SolverResult } from "@repo/annotate"
+import { createTraceRecorder, type Trace } from "@repo/dataset/trace"
 import { createFxAgent } from "libfx/browser"
 
 import { activity } from "./activity"
@@ -73,6 +74,8 @@ export interface SolveOutput {
   model: string
   /** How the solve went, for later decisions about the solver: see `SolveMetrics`. */
   metrics: SolveMetrics
+  /** Every model request and reply as sent and received, and each tool call: kept for the training dataset. */
+  trace: Trace
 }
 
 /** Per-script measurements kept in solution.json (and runs/). Times in ms. */
@@ -138,16 +141,18 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const open = new Map<number, { at: number; first: number | null; timer: ReturnType<typeof setTimeout> }>()
   const toolsOpen = new Map<string, { name: string; page: number | null; at: number }>()
   const cached = withPromptCacheKey(limitedFetch, await questionCacheKey(solverModelName(model), input.reference.bytes))
+  const recorder = createTraceRecorder(started)
   const agent = createFxAgent({
     name: "solver",
     ...solverProvider(model, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),
     instructions: solver.instructions,
     tools: solver.tools,
-    fetch: (request, init) =>
+    fetch: recorder.fetch((request, init) =>
       cached(request, init).catch((error: unknown) => {
         if (error instanceof ModelLimitError) giveUp(error.message, error.resetAt)
         throw error
       }),
+    ),
     hooks: {
       onEvent(event) {
         const now = event.timestamp
@@ -191,6 +196,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     const turn = agent.session().prompt(prompt, { signal: AbortSignal.any([...(input.signal ? [input.signal] : []), finished.signal, stuck.signal]) })
     try {
       for await (const event of turn) {
+        recorder.onEvent(event)
         if (event.type === "tool_start") {
           const page = (event.input as { page?: number } | undefined)?.page
           activity.set(`${label}: ${event.name}${page ? ` page ${page}` : ""}`)
@@ -220,7 +226,8 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     metrics.totalMs = Date.now() - started
     // `finish` aborts the turn, so the turn's own usage is often empty: the hooks' per-call usage is the record.
     const usage = ended.usage ?? { inputTokens: metrics.totals.input, cacheReadTokens: metrics.totals.cacheRead, outputTokens: metrics.totals.output, reasoningTokens: metrics.totals.reasoning }
-    return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage, model: solverModelName(model), metrics }
+    const trace = await recorder.finish()
+    return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage, model: solverModelName(model), metrics, trace }
   } finally {
     for (const call of open.values()) clearTimeout(call.timer)
     activity.set(null)

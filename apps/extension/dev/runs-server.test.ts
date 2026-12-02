@@ -3,6 +3,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
+import type { AttemptCapture } from "@repo/dataset"
+
 import { createRunsApp } from "./runs-server"
 
 let dir: string
@@ -32,13 +34,40 @@ describe("runs server", () => {
     expect(metadata).toMatchObject({ source: "extension", flow: "saq", evaluationKey: run.entry, maxScore: 2.5, score: 1.5 })
   })
 
-  it("replaces the same script's folder after a re-solve", async () => {
+  it("keeps the earlier attempt beside a re-solve, in the same script's folder", async () => {
     const app = createRunsApp(dir)
     await send(app, run, (form) => form.append("output", new File([new Uint8Array([4])], "annotated-1.jpg")))
     await send(app, { ...run, savedAt: "2026-11-29T08:00:00.000Z" })
     const folders = await readdir(dir)
     expect(folders).toHaveLength(1)
+    const inside = (await readdir(join(dir, folders[0]!))).filter((n) => n.startsWith("extension")).sort()
+    expect(inside).toHaveLength(2)
     expect(await readdir(join(dir, folders[0]!, "extension"))).toEqual(["solution.json"])
+    expect((await readdir(join(dir, folders[0]!, inside[1]!))).sort()).toEqual(["annotated-1.jpg", "solution.json"])
+  })
+
+  it("saves the run and its trace to the dataset", async () => {
+    const saved: AttemptCapture[] = []
+    const app = createRunsApp(dir, { saveAttempt: async (c) => (saved.push(c), saved.length), saveDecisions: async (e) => e.length })
+    const trace = { exchanges: [{ seq: 0, atMs: 0, ms: 5, status: 200, url: "u", request: { input: ["sha256:ab"] }, response: { id: "r" } }], steps: [], images: [{ sha256: "ab", mime: "image/png", file: "trace-img-1.png" }] }
+    const response = await send(app, run, (form) => {
+      form.append("output", new File([new Uint8Array([4])], "annotated-1.jpg"))
+      form.append("output", new File([JSON.stringify(trace)], "trace.json"))
+      form.append("output", new File([new Uint8Array([9])], "trace-img-1.png"))
+    })
+    expect(await response.json()).toMatchObject({ dataset: "saved" })
+    const [capture] = saved
+    expect(capture!.question).toMatchObject({ key: run.entry, maxMarks: 2.5, reference: { mime: "image/png" } })
+    expect(capture!.script.pages.map((p) => [...p.bytes])).toEqual([[2], [3]])
+    expect(capture!.attempt).toMatchObject({ source: "extension", result: { marks: 1.5 }, annotated: [{ mime: "image/jpeg" }] })
+    expect(capture!.trace!.images.map((i) => [i.sha256, [...i.bytes]])).toEqual([["ab", [9]]])
+  })
+
+  it("saves decision log lines sent by the extension only", async () => {
+    const app = createRunsApp(dir, { saveAttempt: async () => 1, saveDecisions: async (e) => e.length })
+    const post = (headers: Record<string, string>) => app.request("/decisions", { method: "POST", headers: { host: "127.0.0.1:8732", "content-type": "application/json", ...headers }, body: JSON.stringify([{ at: run.savedAt }]) })
+    expect(await (await post({ origin: "chrome-extension://abc" })).json()).toEqual({ saved: 1 })
+    expect((await post({ origin: "https://example.com" })).status).toBe(403)
   })
 
   it("refuses names that could leave the runs folder", async () => {

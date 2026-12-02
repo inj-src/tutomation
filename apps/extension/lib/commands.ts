@@ -11,7 +11,7 @@ import { appendLog, readLog } from "./log"
 import { LIMIT_MAX_WAIT_MS, LIMIT_RETRY_MS, ModelLimitError } from "./model-limits"
 import { yoloMode } from "./settings"
 import { keepRun } from "./runs"
-import { solveScript, toBase64, type SolveMetrics } from "./solve"
+import { solveScript, toBase64, type SolveMetrics, type SolveOutput } from "./solve"
 
 /**
  * The driver's portal commands. State lives for the side panel's lifetime:
@@ -701,7 +701,11 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
     maxMarks: max,
     reference: { name: basename(script.reference), bytes: reference.bytes },
     pages: pages.map((page) => ({ name: basename(page.path), bytes: page.bytes })),
-    outputs: [{ name: "solution.json", bytes: new TextEncoder().encode(solution) }, ...output.annotated.map((bytes, i) => ({ name: `annotated-${i + 1}.jpg`, bytes }))],
+    outputs: [
+      { name: "solution.json", bytes: new TextEncoder().encode(solution) },
+      ...output.annotated.map((bytes, i) => ({ name: `annotated-${i + 1}.jpg`, bytes })),
+      ...traceFiles(output.trace),
+    ],
   })
 
   const problems = problemsOf(result, max)
@@ -714,6 +718,14 @@ async function runSolve({ open, note, fs, signal }: { open: OpenScript & { dir: 
       ? [`STOP: ${problems.join("; ")}. Tell the teacher in one or two sentences and wait; if the script is unusable, \`skip\` it.`]
       : [NEXT_SUBMIT]),
   ])
+}
+
+/** The solve's trace as files: trace.json, and each image its requests refer to as trace-img-N. */
+function traceFiles(trace: SolveOutput["trace"]) {
+  const ext = (mime: string) => (mime === "image/jpeg" ? "jpg" : mime.split("/")[1]!.replace(/\W/g, "").slice(0, 5))
+  const images = trace.images.map((image, i) => ({ sha256: image.sha256, mime: image.mime, file: `trace-img-${i + 1}.${ext(image.mime)}`, bytes: image.bytes }))
+  const json = JSON.stringify({ exchanges: trace.exchanges, steps: trace.steps, images: images.map((i) => ({ sha256: i.sha256, mime: i.mime, file: i.file })) })
+  return [{ name: "trace.json", bytes: new TextEncoder().encode(json) }, ...images.map((image) => ({ name: image.file, bytes: image.bytes }))]
 }
 
 const dataUrl = (bytes: Uint8Array, mimeType: string) => `data:${mimeType};base64,${toBase64(bytes)}`

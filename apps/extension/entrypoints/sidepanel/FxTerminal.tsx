@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react"
 import { codexFetch, DRIVER_MODEL as PINNED } from "@/lib/codex-bridge"
 import { attachDriver, nudgeDriver } from "@/lib/driver-inbox"
 import { pollNudges } from "@/lib/driver-link"
+import { sendDecisionLog } from "@/lib/log"
 import { terminalStorage } from "@/lib/terminal-storage"
 import { createWorkspace } from "@/lib/workspace"
 
@@ -81,6 +82,8 @@ export function FxTerminal() {
       attachDriver((data) => live.write(data))
       // Dev build: a local watcher can nudge a stalled batch (see lib/driver-link.ts).
       stopNudges = pollNudges(nudgeDriver)
+      // Dev build: the decision log so far goes to the training dataset (dev/runs-server.ts).
+      void sendDecisionLog()
       setStatus({ kind: "ready" })
       terminal.focus()
       const code = await runtime.exited

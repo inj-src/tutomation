@@ -1,0 +1,55 @@
+# Training dataset
+
+Everything a grade is made of goes into a local Postgres database, to train a
+model that grades like the solver (gpt-6.1-terra). It holds real student
+scripts: it stays on this machine and is never committed or uploaded.
+
+- **Where:** the `tutomation` database on the local Postgres 18 cluster (port
+  5433), reached over its Unix socket with peer authentication, so no password
+  is stored. `DATABASE_URL` overrides it. Schema and migrations:
+  `packages/dataset` (Drizzle); migrations run on connect.
+- **What fills it:**
+  - The runs server (`apps/extension/dev/runs-server.ts`, started by `pnpm dev`)
+    saves every graded script the dev build sends. It also saves each decision
+    log line, and the side panel sends the whole log once on start.
+  - `pnpm --filter @repo/dataset backfill` imports the `runs/` folders: the
+    extension's grades, earlier attempts a re-solve kept (`extension-<time>/`),
+    prototype variants (`v3/`) and older captures. Running it again skips what
+    is already saved.
+
+## Tables
+
+| Table | One row per |
+|---|---|
+| `images` | image, by SHA-256 of its bytes, base64 in `data` |
+| `questions` | portal question key; latest screenshot, Markdown when converted |
+| `scripts` | student script for a question; its page images in order |
+| `attempts` | grading: model, marks, summary, confidence, flags, marks on the pages with boxes, metrics, tokens, note of a re-solve, git commit, the whole `solution.json` or `result.json` |
+| `attempt_images` | annotated page, or image sent in a model request |
+| `exchanges` | model request (images as `sha256:<hash>`) and its completed reply, exactly as sent and received |
+| `steps` | tool call with its input and result, and the model's text, as the agent saw them |
+| `decisions` | decision log line: approve, re-solve or skip; `auto` means yolo approved it, not a person |
+
+Attempts before this dataset existed have no `exchanges` or `steps`, and many
+lack the model (solution.json recorded it from late November). The prototype's
+attempts keep their transcript in `attempts.transcript`.
+
+## Examples
+
+Terra's grades that a teacher approved in review, with the exact model turns:
+
+```sql
+select a.id, a.marks, a.max_marks, e.seq, e.request, e.response
+from attempts a
+join scripts s on s.id = a.script_id
+join decisions d on d.portal_id = s.portal_id and d.question_key = s.question_key and d.at >= a.solved_at
+join exchanges e on e.attempt_id = a.id
+where a.source = 'extension' and a.model like 'gpt-6.1-terra%' and d.decision = 'approve' and not d.auto
+order by a.id, e.seq;
+```
+
+An image a request refers to as `sha256:<hash>`:
+
+```sql
+select mime, data from images where sha256 = '<hash>';
+```

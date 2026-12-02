@@ -1,0 +1,184 @@
+import { createHash } from "node:crypto"
+import { sql } from "drizzle-orm"
+
+import type { Dataset } from "./db"
+import { attemptImages, attempts, decisions, exchanges, images, questions, scripts, steps } from "./schema"
+import type { Trace } from "./trace"
+
+export interface ImageFile {
+  mime: string
+  bytes: Uint8Array
+}
+
+export interface AttemptCapture {
+  question: {
+    /** `examId~courseId~subjectId~set~serial~version`. */
+    key: string
+    flow?: string | null
+    maxMarks?: number | null
+    reference: ImageFile
+    questionMd?: string | null
+  }
+  script: { portalId: string; pages: ImageFile[]; folder?: string | null }
+  attempt: {
+    source: "extension" | "prototype"
+    variant?: string
+    model?: string | null
+    solvedAt: string
+    note?: string | null
+    referenceMode?: "image" | "text" | null
+    result: { marks: number; summary?: string; confidence?: number; flags?: string[] } | null
+    stopReason?: string | null
+    error?: string | null
+    pages?: unknown
+    metrics?: unknown
+    usage?: unknown
+    seconds?: number | null
+    options?: unknown
+    transcript?: string | null
+    git?: { commit: string | null; dirty: boolean | null }
+    /** The whole solution.json or result.json. */
+    raw: unknown
+    annotated: ImageFile[]
+  }
+  trace?: Trace | null
+}
+
+type Tx = Parameters<Parameters<Dataset["db"]["transaction"]>[0]>[0]
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+
+async function putImages(tx: Tx, files: ImageFile[]) {
+  const rows = new Map(files.map((f) => [sha256(f.bytes), f]))
+  if (rows.size)
+    await tx
+      .insert(images)
+      .values([...rows].map(([hash, f]) => ({ sha256: hash, mime: f.mime, bytes: f.bytes.length, data: Buffer.from(f.bytes).toString("base64") })))
+      .onConflictDoNothing()
+  return files.map((f) => sha256(f.bytes))
+}
+
+/** Postgres refuses NUL in text and jsonb; a model once wrote one in a comment. It becomes U+FFFD, still visible. */
+function withoutNul<T>(value: T): T {
+  if (typeof value === "string") return (value.includes("\u0000") ? value.replaceAll("\u0000", "\uFFFD") : value) as T
+  if (Array.isArray(value)) return value.map(withoutNul) as T
+  if (value && typeof value === "object" && !(value instanceof Uint8Array)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withoutNul(v)])) as T
+  return value
+}
+
+const numberOr = (value: string | undefined) => (value !== undefined && /^\d+$/.test(value) ? Number(value) : null)
+
+/**
+ * Saves one attempt with its question, script, images and trace. Saving the same
+ * attempt again (same script, source, variant and time) changes nothing.
+ * Resolves to the attempt's id, or null when it was already saved.
+ */
+export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Promise<number | null> {
+  const { question, script, attempt, trace } = withoutNul(capture)
+  const [examId = "", courseId, subjectId, set, serial, version] = question.key.split("~")
+  return db.transaction(async (tx) => {
+    const [referenceSha] = await putImages(tx, [question.reference])
+    await tx
+      .insert(questions)
+      .values({ key: question.key, examId, courseId, subjectId, set: numberOr(set), serial: numberOr(serial), version: numberOr(version), flow: question.flow, maxMarks: question.maxMarks, referenceSha, questionMd: question.questionMd })
+      .onConflictDoUpdate({
+        target: questions.key,
+        set: {
+          referenceSha,
+          flow: sql`coalesce(excluded.flow, ${questions.flow})`,
+          maxMarks: sql`coalesce(excluded.max_marks, ${questions.maxMarks})`,
+          questionMd: sql`coalesce(excluded.question_md, ${questions.questionMd})`,
+          updatedAt: sql`now()`,
+        },
+      })
+    const pageShas = await putImages(tx, script.pages)
+    const [scriptRow] = await tx
+      .insert(scripts)
+      .values({ questionKey: question.key, portalId: script.portalId, flow: question.flow, maxMarks: question.maxMarks, pageShas, folder: script.folder })
+      .onConflictDoUpdate({ target: [scripts.questionKey, scripts.portalId], set: { pageShas, folder: sql`coalesce(excluded.folder, ${scripts.folder})` } })
+      .returning({ id: scripts.id })
+
+    const [row] = await tx
+      .insert(attempts)
+      .values({
+        scriptId: scriptRow!.id,
+        source: attempt.source,
+        variant: attempt.variant ?? "",
+        model: attempt.model,
+        solvedAt: new Date(attempt.solvedAt),
+        note: attempt.note,
+        referenceSha,
+        referenceMode: attempt.referenceMode,
+        finished: attempt.result !== null,
+        marks: attempt.result?.marks,
+        maxMarks: question.maxMarks,
+        confidence: attempt.result?.confidence,
+        summary: attempt.result?.summary,
+        flags: attempt.result?.flags,
+        stopReason: attempt.stopReason,
+        error: attempt.error,
+        pages: attempt.pages,
+        metrics: attempt.metrics,
+        usage: attempt.usage,
+        seconds: attempt.seconds,
+        options: attempt.options,
+        gitCommit: attempt.git?.commit,
+        gitDirty: attempt.git?.dirty,
+        transcript: attempt.transcript,
+        raw: attempt.raw ?? {},
+      })
+      .onConflictDoNothing()
+      .returning({ id: attempts.id })
+    if (!row) return null
+
+    const annotated = await putImages(tx, attempt.annotated)
+    const sent = trace ? await putImages(tx, trace.images) : []
+    const shown = [...annotated.map((sha, idx) => ({ kind: "annotated", idx, sha256: sha })), ...sent.map((sha, idx) => ({ kind: "sent", idx, sha256: sha }))]
+    if (shown.length) await tx.insert(attemptImages).values(shown.map((s) => ({ attemptId: row.id, ...s })))
+    if (trace?.exchanges.length)
+      await tx.insert(exchanges).values(trace.exchanges.map((e) => ({ attemptId: row.id, seq: e.seq, atMs: e.atMs, ms: e.ms, status: e.status, url: e.url, request: e.request ?? {}, response: e.response })))
+    if (trace?.steps.length)
+      await tx
+        .insert(steps)
+        .values(trace.steps.map((s) => ({ attemptId: row.id, seq: s.seq, kind: s.kind, name: s.name, input: s.input, output: s.output, isError: s.isError, atMs: s.atMs, ms: s.ms })))
+    return row.id
+  })
+}
+
+/** One line of the extension's decision log (`LogEntry` in apps/extension/lib/log.ts). */
+export interface DecisionEntry {
+  at: string
+  scriptId: string
+  entry: string
+  decision: string
+  solverMarks?: number
+  maxMarks?: number
+  confidence?: number
+  flags?: string[]
+  auto?: boolean
+  submitted?: boolean
+  model?: string
+}
+
+/** Saves decision log lines; lines already saved are skipped. Resolves to how many were new. */
+export async function saveDecisions({ db }: Dataset, entries: DecisionEntry[]) {
+  const rows = withoutNul(entries)
+    .filter((e) => e && typeof e.scriptId === "string" && typeof e.entry === "string" && typeof e.decision === "string" && !Number.isNaN(Date.parse(e.at)))
+    .map((e) => ({
+      portalId: e.scriptId,
+      questionKey: e.entry,
+      at: new Date(e.at),
+      decision: e.decision,
+      solverMarks: e.solverMarks,
+      maxMarks: e.maxMarks,
+      confidence: e.confidence,
+      flags: e.flags,
+      auto: e.auto,
+      submitted: e.submitted,
+      model: e.model,
+      raw: e,
+    }))
+  if (!rows.length) return 0
+  const saved = await db.insert(decisions).values(rows).onConflictDoNothing().returning({ id: decisions.id })
+  return saved.length
+}

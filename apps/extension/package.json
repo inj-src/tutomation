@@ -18,6 +18,7 @@
     "@openai-oauth/ai-sdk": "2.0.0",
     "@openai-oauth/core": "2.0.0",
     "@repo/annotate": "workspace:*",
+    "@repo/dataset": "workspace:*",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "class-variance-authority": "0.7.1",

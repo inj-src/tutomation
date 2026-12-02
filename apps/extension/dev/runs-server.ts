@@ -11,6 +11,10 @@
  * says to `runs/driver-log.jsonl`, and picks up nudges (a line typed into the
  * terminal, as the teacher would) that a local watcher posts while a batch runs.
  *
+ * Each run and each decision log line also go to the training dataset, the
+ * local Postgres database of @repo/dataset, with every attempt kept: a re-solve
+ * moves the earlier extension/ folder aside instead of replacing it.
+ *
  * `runs/` is gitignored: it holds real student scripts. The server listens on
  * 127.0.0.1 only, and every name it writes is checked first. Web pages cannot
  * use the driver link: requests with a web origin or a foreign host are
@@ -18,9 +22,10 @@
  * without a CORS preflight this server never answers.
  */
 import { existsSync } from "node:fs"
-import { appendFile, mkdir, readdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readdir, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { serve, type ServerType } from "@hono/node-server"
+import { gitState, openDataset, saveAttempt, saveDecisions, type AttemptCapture, type DecisionEntry, type Trace } from "@repo/dataset"
 import { Hono } from "hono"
 
 import { RUNS_PORT } from "./runs-url"
@@ -39,6 +44,55 @@ const SAFE_NAME = /^[\w-]{1,64}\.[a-z0-9]{1,5}$/i
 const extension = (name: string) => name.slice(name.lastIndexOf(".")).toLowerCase()
 const files = (value: unknown) => (Array.isArray(value) ? value : value === undefined ? [] : [value]).filter((f): f is File => f instanceof File)
 
+/** Where runs and decisions are saved for training; absent when the database is not reachable. */
+export interface DatasetStore {
+  saveAttempt(capture: AttemptCapture): Promise<number | null>
+  saveDecisions(entries: DecisionEntry[]): Promise<number>
+}
+
+const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" }
+const imageOf = async (file: File) => ({ mime: MIME[extension(file.name)] ?? "application/octet-stream", bytes: new Uint8Array(await file.arrayBuffer()) })
+
+/** The run as one dataset attempt: its question, pages, grade, annotated pages and trace. */
+async function captureOf(run: RunInfo, reference: File, pages: File[], outputs: File[], folder: string, repo: string): Promise<AttemptCapture | null> {
+  const solutionFile = outputs.find((o) => o.name === "solution.json")
+  if (!solutionFile) return null
+  const solution = JSON.parse(await solutionFile.text()) as Record<string, any>
+  const traceFile = outputs.find((o) => o.name === "trace.json")
+  let trace: Trace | null = null
+  if (traceFile) {
+    const saved = JSON.parse(await traceFile.text()) as Omit<Trace, "images"> & { images: { sha256: string; mime: string; file: string }[] }
+    const images = await Promise.all(
+      saved.images.map(async (image) => {
+        const file = outputs.find((o) => o.name === image.file)
+        return file ? { sha256: image.sha256, mime: image.mime, bytes: new Uint8Array(await file.arrayBuffer()) } : null
+      }),
+    )
+    trace = { exchanges: saved.exchanges, steps: saved.steps, images: images.filter((i) => i !== null) }
+  }
+  const annotated = outputs.filter((o) => /^annotated-\d+\./.test(o.name)).sort((a, b) => parseInt(a.name.slice(10)) - parseInt(b.name.slice(10)))
+  return {
+    question: { key: run.entry, flow: run.flow, maxMarks: run.maxMarks, reference: await imageOf(reference) },
+    script: { portalId: run.id, pages: await Promise.all(pages.map(imageOf)), folder: folder.slice(folder.lastIndexOf("/") + 1) },
+    attempt: {
+      source: "extension",
+      model: solution.model ?? solution.metrics?.model ?? null,
+      solvedAt: solution.solvedAt ?? run.savedAt,
+      note: solution.note ?? null,
+      referenceMode: "image",
+      result: solution.result ?? null,
+      pages: solution.pages,
+      metrics: solution.metrics,
+      usage: solution.usage,
+      seconds: solution.seconds ?? null,
+      git: gitState(repo),
+      raw: solution,
+      annotated: await Promise.all(annotated.map(imageOf)),
+    },
+    trace,
+  }
+}
+
 /** The folder a run is written to; a re-solve of the same script replaces its earlier folder. */
 async function folderFor(dir: string, run: RunInfo, exam: string) {
   const suffix = `-exam-${exam}-script-${run.id}`
@@ -49,7 +103,7 @@ async function folderFor(dir: string, run: RunInfo, exam: string) {
 }
 
 /** The app alone, so tests can call it without a port. `dir` is the `runs/` folder. */
-export function createRunsApp(dir: string) {
+export function createRunsApp(dir: string, dataset: DatasetStore | null = null) {
   const app = new Hono()
 
   app.get("/health", (c) => c.json({ ok: true, dir }))
@@ -74,9 +128,10 @@ export function createRunsApp(dir: string) {
     if (named.some((f) => !f || !SAFE_NAME.test(f.name))) return c.json({ error: "Bad file name." }, 400)
 
     const folder = await folderFor(dir, run, exam)
-    // A re-solve replaces the extension's outputs; the question and pages are the same.
-    await rm(join(folder, "extension"), { recursive: true, force: true })
-    await mkdir(join(folder, "extension"), { recursive: true })
+    // A re-solve keeps the earlier attempt beside it, as extension-<its time>/; the question and pages are the same.
+    const current = join(folder, "extension")
+    if (existsSync(current)) await rename(current, join(folder, `extension-${(await stat(current)).mtime.toISOString().replaceAll(":", "-")}`))
+    await mkdir(current, { recursive: true })
     const write = async (name: string, file: File) => writeFile(join(folder, name), new Uint8Array(await file.arrayBuffer()))
     await write(`reference${extension(reference.name)}`, reference)
     await Promise.all(pages.map((page, i) => write(`student-script-original-${i + 1}${extension(page.name)}`, page)))
@@ -86,15 +141,40 @@ export function createRunsApp(dir: string) {
     const score = solution ? ((JSON.parse(await solution.text()) as { result?: { marks?: number } }).result?.marks ?? null) : null
     const metadata = { source: "extension", flow: run.flow, evaluationKey: run.entry, maxScore: run.maxMarks, score, savedAt: run.savedAt }
     await writeFile(join(folder, "metadata.json"), `${JSON.stringify(metadata, null, 2)}\n`)
-    return c.json({ folder })
+
+    let saved: "saved" | "already saved" | "no database" | "failed" = "no database"
+    if (dataset) {
+      try {
+        const capture = await captureOf(run, reference, pages, outputs, folder, join(dir, ".."))
+        saved = capture && (await dataset.saveAttempt(capture)) !== null ? "saved" : "already saved"
+      } catch (error) {
+        saved = "failed"
+        console.warn(`Runs server: run ${run.id} was written to disk but not to the dataset: ${error instanceof Error ? error.message : error}`)
+      }
+    }
+    return c.json({ folder, dataset: saved })
   })
 
   const nudges: string[] = []
-  app.use("/driver/*", async (c, next) => {
+  const fromExtension = async (c: Parameters<Parameters<typeof app.use>[1]>[0], next: () => Promise<void>) => {
     const origin = c.req.header("origin")
     const host = c.req.header("host") ?? ""
     if ((origin && !origin.startsWith("chrome-extension://")) || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) return c.json({ error: "Not for web pages." }, 403)
     await next()
+  }
+  app.use("/driver/*", fromExtension)
+  app.use("/decisions", fromExtension)
+
+  app.post("/decisions", async (c) => {
+    const entries = (await c.req.json().catch(() => null)) as DecisionEntry[] | null
+    if (!Array.isArray(entries)) return c.json({ error: "Want an array of decision log lines." }, 400)
+    if (!dataset) return c.json({ saved: 0, dataset: "no database" })
+    try {
+      return c.json({ saved: await dataset.saveDecisions(entries.slice(0, 10_000)) })
+    } catch (error) {
+      console.warn(`Runs server: decision log lines were not saved: ${error instanceof Error ? error.message : error}`)
+      return c.json({ error: "The dataset refused them." }, 500)
+    }
   })
   app.post("/driver/log", async (c) => {
     const entry = (await c.req.json().catch(() => null)) as { at?: unknown; kind?: unknown; text?: unknown } | null
@@ -116,11 +196,16 @@ export function createRunsApp(dir: string) {
 }
 
 /** Starts the server; resolves to a function that stops it. */
-export function startRunsServer(dir: string, log: (message: string) => void = console.log) {
+export async function startRunsServer(dir: string, log: (message: string) => void = console.log) {
+  const opened = await openDataset().catch((error: unknown) => {
+    log(`Runs server: the training dataset is not reachable (${error instanceof Error ? error.message : error}); runs go to ${dir} only.`)
+    return null
+  })
+  const dataset: DatasetStore | null = opened && { saveAttempt: (capture) => saveAttempt(opened, capture), saveDecisions: (entries) => saveDecisions(opened, entries) }
   return new Promise<() => Promise<void>>((resolve, reject) => {
-    const server: ServerType = serve({ fetch: createRunsApp(dir).fetch, hostname: "127.0.0.1", port: RUNS_PORT }, () => {
-      log(`Runs server: graded scripts are written to ${dir} (http://127.0.0.1:${RUNS_PORT})`)
-      resolve(() => new Promise<void>((done) => server.close(() => done())))
+    const server: ServerType = serve({ fetch: createRunsApp(dir, dataset).fetch, hostname: "127.0.0.1", port: RUNS_PORT }, () => {
+      log(`Runs server: graded scripts are written to ${dir}${dataset ? " and the training dataset" : ""} (http://127.0.0.1:${RUNS_PORT})`)
+      resolve(() => new Promise<void>((done) => server.close(() => void (opened?.close() ?? Promise.resolve()).finally(done))))
     })
     server.once("error", reject)
   })

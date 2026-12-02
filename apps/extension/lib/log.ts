@@ -1,7 +1,10 @@
 /**
  * One line per reviewed script: what the solver said and what the teacher
- * decided. Kept in `chrome.storage.local`.
+ * decided. Kept in `chrome.storage.local`; the dev build also sends each line to
+ * the runs server, for the training dataset (dev/runs-server.ts).
  */
+import { RUNS_URL } from "../dev/runs-url"
+
 const KEY = "decision-log"
 const MAX_ENTRIES = 5000
 
@@ -66,6 +69,20 @@ export async function appendDriverCall(call: DriverCall) {
 export async function appendLog(entry: LogEntry) {
   const log = ((await browser.storage.local.get(KEY))[KEY] as LogEntry[] | undefined) ?? []
   await browser.storage.local.set({ [KEY]: [...log, entry].slice(-MAX_ENTRIES) })
+  sendDecisions([entry])
+}
+
+const DECISIONS_URL = RUNS_URL.replace(/\/runs$/, "/decisions")
+
+/** Dev build only: the runs server saves decision log lines to the dataset; lines it has are skipped. Quiet when it is not running. */
+function sendDecisions(entries: LogEntry[]) {
+  if (!import.meta.env.DEV || !entries.length) return
+  void fetch(DECISIONS_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(entries), signal: AbortSignal.timeout(10_000) }).catch(() => {})
+}
+
+/** Dev build only: sends the whole decision log once, so lines from before the dataset existed reach it too. */
+export async function sendDecisionLog() {
+  sendDecisions(((await browser.storage.local.get(KEY))[KEY] as LogEntry[] | undefined) ?? [])
 }
 
 export async function readLog(limit: number) {

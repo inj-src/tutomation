@@ -22,7 +22,8 @@ export const REJECTIONS = Object.keys(REJECTION_COMMENTS) as Rejection[]
 /** The comment for a page that arrived as one flat colour (an upload fault), in every version. */
 export const UPLOAD_ERROR_COMMENT = "Please Contact with-01313368707/01713236955"
 
-export const FLAGS = ["blank", "unreadable", ...REJECTIONS, "upload-error", "partial-pages", "needs-human"] as const
+/** Labels for what the script is, kept with the grade. None asks for a person: the grade stands on what the pages show. */
+export const FLAGS = ["blank", "unreadable", ...REJECTIONS, "upload-error"] as const
 
 /** The comments `finish` accepts for a rejection: one fixed text, or either version's when the flow is unknown. */
 export function rejectionComments(rejection: Rejection, flow?: ScriptFlow): string[] {

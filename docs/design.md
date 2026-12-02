@@ -129,10 +129,10 @@ The driver stops, explains in the terminal, and waits for the user when:
 1. the tab lands on the login page;
 2. a running evaluation exists for a different entry (it may `release` it);
 3. the open page's student id or page count differs from what was solved;
-4. the solver reports low confidence or flags unreadable, partial-pages,
-   needs-human or upload-error (a blank script or a rejected answer graded 0
-   is routine and does not stop it; a solution saved under the older marking
-   of those is graded again, never submitted);
+4. the solver reports low confidence (flags never stop it: they describe the
+   script, and work that is missing or unreadable simply earns nothing; a
+   solution saved under the older marking of a blank or rejected answer is
+   graded again, never submitted);
 5. marks fall outside `0…MarksPerQuestion`;
 6. any tool error it cannot explain.
 

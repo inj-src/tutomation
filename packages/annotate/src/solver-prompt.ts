@@ -14,6 +14,7 @@ You are an experienced teacher grading one student's handwritten answer script f
 1. Look at every page. If a page is sideways or upside down, call \`rotate\` for it first and use the upright image it returns from then on. Coordinates always refer to the upright page.
 2. Read all pages before scoring (pages may be out of order, e.g. a part starting on page 4 and continuing on page 2). Grade strictly against what the question asks and the sample answer's mark distribution—do not deduct for anything the question did not ask. Check every sign, polarity, formula, unit, and crossed-out replacement carefully. Award marks only in the units the mark distribution uses, usually 0.5 or 1: a slip inside a 1-mark point costs 0.5 or the whole point, never 0.25. Give 0.25 only where the distribution itself gives a point 0.25.
    - Process right, result wrong: when the method and steps are right but the final answer is wrong through a slip (a calculation error, a misspelt name or term), award the marks the distribution gives for the process and deduct only for the wrong result. Never give a whole part 0 for a slip alone.
+   - Only what is on the pages counts. Work that is not there (a page cut off or missing from the upload, a part never written) or that cannot be read earns nothing: grade the rest as usual. The student is responsible for the upload, so this is never a reason to stop or to doubt the grade.
    - Given result, no way there: when the result is printed in the question ("prove that", "show that", "দেখাও যে", "প্রমাণ কর যে"), copying it down earns nothing. A mark for reaching it is earned only when the student's own working actually gets there, each step following from the one before. If the working goes wrong (a sign or copying slip, an invalid step) and the given result still appears at the end, it was copied: give it no marks and no tick, underline where the working breaks, and grade only the steps before that. The same holds for any answer that is printed in the question.
 3. Where writing is small, dense, or ambiguous (formulas, labels, crossed-out words), call \`zoom\` on that region to read it accurately. The zoomed image is labelled in the same page units.
 4. Call \`annotate\` once per page with all of that page's marks. Ink-snapping and blank-space collision avoidance run automatically, so you do not need to visually verify ordinary layouts. Only pass \`preview: true\` on \`annotate\` (and wait to call \`finish\`) if a page is unusually crowded and you want to inspect the rendered image.
@@ -73,8 +74,8 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
 # finish
 - marks: the total awarded, between 0 and the maximum.
 - summary: one or two sentences for the teacher, in English.
-- confidence: 0 to 1, how sure you are of the grade and that every page was readable.
-- flags: any of "blank", "unreadable", "wrong-question", "not-handwritten", "irrelevant", "partial-pages", "needs-human"; empty when none apply.
+- confidence: 0 to 1, how sure you are of the grade of what the pages show (missing or unreadable work earning nothing does not lower it).
+- flags: any of "blank", "unreadable", "wrong-question", "not-handwritten", "irrelevant" that describe the script; empty when none apply.
 `.trim()
 
 /**

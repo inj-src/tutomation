@@ -640,15 +640,9 @@ interface Grade {
 const problemsOf = (result: Grade, max: number) => [
   ...(result.marks < 0 || result.marks > max ? [`marks ${result.marks} are outside 0–${max}`] : []),
   ...(result.confidence < MIN_CONFIDENCE ? [`confidence ${result.confidence} is below ${MIN_CONFIDENCE}`] : []),
-  ...(flagged(result).length ? [`flags: ${flagged(result).join(", ")}`] : []),
+  // Flags only describe the script (blank, rejected, unreadable, partly uploaded): the grade stands on what
+  // the pages show, so none stops a batch or holds back yolo.
 ]
-
-/**
- * Flags the teacher must look at. A blank script or a rejected answer (wrong question, not handwritten,
- * irrelevant) graded 0 is routine: the solver has already marked it the way Udvash's teachers do.
- */
-const ROUTINE_AT_ZERO = new Set<string>(["blank", ...REJECTIONS])
-const flagged = (result: Grade) => result.flags.filter((f) => !(ROUTINE_AT_ZERO.has(f) && result.marks === 0))
 
 /** What follows a clean grade: the review, which the driver must not mistake for sending the marks. */
 const NEXT_SUBMIT = "Next: `submit`. It opens the teacher's review; nothing is sent unless they approve."

@@ -33,6 +33,10 @@ const { values: args } = parseArgs({
     scale: { type: "string", default: "2" },
     // Trim the first-prompt scale to whole 32 px tiles: on, off, or on,off to compare.
     align: { type: "string", default: "off" },
+    // How the question reaches the model: image (the screenshot), text, or image,text to compare.
+    reference: { type: "string", default: "image" },
+    // With text: a folder of U<set>-Q<serial>-v<version>.md files, the question and sample answer as Markdown.
+    "reference-dir": { type: "string" },
     // A file listing the runs to use, one per line (e.g. the runs of an earlier A/B).
     runs: { type: "string" },
     // Appended to the variant's folder name, to repeat a variant without overwriting it.
@@ -47,8 +51,8 @@ const { values: args } = parseArgs({
 })
 const flagValues = (value: string) => value.split(",").map((v) => v.trim() === "on")
 
-type Variant = SolverOptions & { model: SolverModel }
-const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${v.alignTiles ? "_align" : ""}${args.tag ? `_${args.tag}` : ""}`
+type Variant = SolverOptions & { model: SolverModel; reference?: "image" | "text" }
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${v.alignTiles ? "_align" : ""}${v.reference === "text" ? "_reftext" : ""}${args.tag ? `_${args.tag}` : ""}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {
@@ -57,15 +61,23 @@ const platform: Platform = {
     (await (canvas as unknown as { encode(f: string, q?: number): Promise<Buffer> }).encode(format, Math.round(quality * 100))).toString("base64"),
 }
 
+/** The question as Markdown from --reference-dir, by the run's question (its evaluation key's set, serial and version). */
+async function questionText(dir: string) {
+  if (!args["reference-dir"]) throw new Error("--reference text needs --reference-dir")
+  const key = (JSON.parse(await readFile(join(dir, "metadata.json"), "utf8")) as { evaluationKey: string }).evaluationKey.split("~")
+  return readFile(join(args["reference-dir"], `U${key[3]}-Q${key[4]}-v${key[5]}.md`), "utf8")
+}
+
 async function solve(run: string, maxScore: number, variant: Variant, flow?: ScriptFlow) {
   const dir = join(RUNS, run)
   const files = (await readdir(dir)).filter((f) => /^student-script-original-\d+\.(png|jpe?g)$/.test(f)).sort((a, b) => parseInt(a.match(/\d+/)![0]) - parseInt(b.match(/\d+/)![0]))
   const images = await Promise.all(files.map((f) => loadImage(join(dir, f))))
   // `finish` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
-  const solver = createSolver({ platform, pages: images, options: variant, onFinish: () => finished.abort() })
-  const referenceBytes = await readFile(join(dir, "reference.png"))
-  const reference = referenceBytes.toString("base64")
+  const referenceText = variant.reference === "text" ? await questionText(dir) : undefined
+  const solver = createSolver({ platform, pages: images, options: variant, questionText: referenceText, onFinish: () => finished.abort() })
+  const referenceBytes = referenceText === undefined ? await readFile(join(dir, "reference.png")) : Buffer.from(referenceText)
+  const reference = referenceText === undefined ? referenceBytes.toString("base64") : ""
   const keyed = args["cache-key"] === "on" ? { fetch: withPromptCacheKey((...a) => fetch(...a), await questionCacheKey(variantName(variant), referenceBytes)) } : {}
   const log: string[] = [`# ${run} — ${variantName(variant)}\n`]
   // Each model call's time and tokens, as the extension keeps them in solution.json.
@@ -128,6 +140,7 @@ async function solve(run: string, maxScore: number, variant: Variant, flow?: Scr
     zoomOffered: solver.zoom,
     firstScale: variant.firstScale ?? 1,
     alignTiles: variant.alignTiles ?? false,
+    reference: variant.reference ?? "image",
     promptMs,
     calls,
     outputChars: log.join("").length,
@@ -160,7 +173,8 @@ for (const spec of args.models.split(",")) {
     for (const previewGrid of flagValues(args["preview-grid"]))
       for (const zoom of args.zoom.split(",").map((z) => z.trim() as Variant["zoom"]))
         for (const firstScale of args.scale.split(",").map(Number))
-          for (const alignTiles of flagValues(args.align)) variants.push({ snap, previewGrid, zoom, firstScale, alignTiles, model })
+          for (const alignTiles of flagValues(args.align))
+            for (const reference of args.reference.split(",").map((r) => r.trim() as "image" | "text")) variants.push({ snap, previewGrid, zoom, firstScale, alignTiles, reference, model })
 }
 
 const listed = args.runs ? new Set((await readFile(args.runs, "utf8")).split("\n").map((l) => l.trim()).filter(Boolean)) : null

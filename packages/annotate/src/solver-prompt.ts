@@ -81,13 +81,21 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
  * and its batching tip are left out.
  */
-export function solverInstructions({ zoom }: { zoom: boolean }) {
-  if (zoom) return INSTRUCTIONS
-  return INSTRUCTIONS.replace(ZOOM_STEP, "")
+export function solverInstructions({ zoom, questionText }: { zoom: boolean; questionText?: string }) {
+  const base = questionText === undefined ? INSTRUCTIONS : INSTRUCTIONS.replace(IMAGE_INPUTS, TEXT_INPUTS).replace(" (image 1)", " (the question text)")
+  const question = questionText === undefined ? "" : `\n# The question and sample answer\n\n${questionText.trim()}\n`
+  if (zoom) return base + question
+  return base.replace(ZOOM_STEP, "")
     .replace(ZOOM_TIP, "")
     .replace("\n4. Call \`annotate\`", "\n3. Call \`annotate\`")
-    .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`")
+    .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`") + question
 }
+
+const IMAGE_INPUTS = `- The first image is the question and the sample answer with its mark distribution. Grade against it.
+- The next images are the student's script pages, in order (page 1, 2, ...).`
+/** The question and sample answer read from the portal's page as text (maths in LaTeX), not photographed. */
+const TEXT_INPUTS = `- The question and the sample answer with its mark distribution are at the end of these instructions, as text copied from the portal (maths in LaTeX). Grade against it.
+- The images are the student's script pages, in order (page 1, 2, ...).`
 
 const ZOOM_STEP = `3. Where writing is small, dense, or ambiguous (formulas, labels, crossed-out words), call \`zoom\` on that region to read it accurately. The zoomed image is labelled in the same page units.
 `

@@ -144,6 +144,12 @@ export function createSolver(input: {
   options?: SolverOptions
   /** Called once `finish` has recorded the result, so the host can end the turn without a closing message. */
   onFinish?: () => void
+  /**
+   * The question and sample answer as Markdown (maths in LaTeX), read from the portal's page, in place of
+   * its screenshot. It goes at the end of the instructions: the server reuses a cached prefix only up to the
+   * end of a message, so in the first prompt it was never read from the cache (3,328 tokens, image or text).
+   */
+  questionText?: string
 }) {
   const { platform, onFinish } = input
   const options = input.options ?? DEFAULT_SOLVER_OPTIONS
@@ -410,14 +416,17 @@ export function createSolver(input: {
 
   return {
     tools: zoom ? tools : tools.filter((tool) => tool.name !== "zoom"),
-    instructions: solverInstructions({ zoom }),
+    instructions: solverInstructions({ zoom, questionText: input.questionText }),
     /** Whether the solver was offered `zoom`. */
     zoom,
 
     /** The first prompt: static per-question prefix (maxMarks + reference) first for prompt caching, then pages as JPEG. */
-    async prompt(input: { reference: string; referenceMimeType: string; maxMarks: number; note?: string; flow?: ScriptFlow }) {
-      maxMarks = input.maxMarks
-      flow = input.flow
+    /** \`reference\` (the screenshot, base64) is left out when the solver was given \`questionText\`. */
+    async prompt(prompt: { reference?: string; referenceMimeType?: string; maxMarks: number; note?: string; flow?: ScriptFlow }) {
+      const asText = input.questionText !== undefined
+      if (!asText && !prompt.reference) throw new Error("The solver needs the question: its screenshot, or questionText.")
+      maxMarks = prompt.maxMarks
+      flow = prompt.flow
       for (const page of pages) {
         const canvas = upright(page)
         if (!isSingleColour(canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height))) continue
@@ -426,22 +435,25 @@ export function createSolver(input: {
       // Nothing to grade at all: the score goes on the first page too.
       if (flat().length === pages.length) pages[0]!.fixed.push({ kind: "score", box: { x1: 10, y1: 10, x2: 90, y2: 30 }, text: "0" })
       const pageImages = await Promise.all(pages.map((p) => platform.encode(withGrid(upright(p), FULL_PAGE, firstScaleOf(p.image, options.firstScale, options.alignTiles)), "jpeg", MODEL_JPEG_QUALITY)))
+      const reference = asText
+        ? [{ type: "text" as const, text: `Maximum marks for this question: ${prompt.maxMarks}.` }]
+        : [
+            { type: "text" as const, text: `Maximum marks for this question: ${prompt.maxMarks}. Image 1 is the question and sample answer.` },
+            { type: "image" as const, mimeType: prompt.referenceMimeType ?? "image/png", data: prompt.reference! },
+          ]
+      const first = asText ? 1 : 2
       return [
-        {
-          type: "text" as const,
-          text: `Maximum marks for this question: ${input.maxMarks}. Image 1 is the question and sample answer.`,
-        },
-        { type: "image" as const, mimeType: input.referenceMimeType, data: input.reference },
+        ...reference,
         {
           type: "text" as const,
           text: [
-            `The script has ${pages.length} page(s): pages 1 to ${pages.length} follow as images 2 to ${pages.length + 1}.`,
-            ...(input.flow === "saq" ? ["It is an in-branch script: written on paper and scanned."] : []),
-            ...(input.flow === "online-written" ? ["It is an online written script: photos the student took on a phone and uploaded."] : []),
+            `The script has ${pages.length} page(s): pages 1 to ${pages.length} follow as images ${first} to ${pages.length + first - 1}.`,
+            ...(prompt.flow === "saq" ? ["It is an in-branch script: written on paper and scanned."] : []),
+            ...(prompt.flow === "online-written" ? ["It is an online written script: photos the student took on a phone and uploaded."] : []),
             ...(flat().length
               ? [`Page(s) ${flat().join(", ")} arrived as one flat colour (an upload fault); they are already marked for the teacher, so do not annotate them${flat().length === pages.length ? ". Nothing else can be graded: call finish with marks 0" : ""}.`]
               : []),
-            ...(input.note ? [`The teacher reviewed an earlier attempt and says: "${input.note}". Take this into account.`] : []),
+            ...(prompt.note ? [`The teacher reviewed an earlier attempt and says: "${prompt.note}". Take this into account.`] : []),
           ].join(" "),
         },
         ...pageImages.map((data) => ({ type: "image" as const, mimeType: "image/jpeg", data })),

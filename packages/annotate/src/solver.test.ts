@@ -68,6 +68,18 @@ describe("createSolver", () => {
     expect(encodedFormats).toEqual(["jpeg:0.82"])
   })
 
+  it("puts the question given as text at the end of the instructions, where the cache can reach it", async () => {
+    const questionText = "## Question\n\n(a) What is an ideal gas? (01)"
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }], questionText })
+    expect(solver.instructions.trimEnd().endsWith(questionText)).toBe(true)
+    expect(solver.instructions).not.toContain("The first image is the question")
+    expect(solver.instructions).not.toContain("(image 1)")
+    const blocks = await solver.prompt({ maxMarks: 2.5 })
+    expect(blocks.map((b) => b.type)).toEqual(["text", "text", "image"])
+    expect((blocks[1] as { text: string }).text).toContain("follow as images 1 to 1")
+    await expect(createSolver({ platform: mockPlatform().platform, pages: [{ width: 400, height: 600 }] }).prompt({ maxMarks: 2.5 })).rejects.toThrow("needs the question")
+  })
+
   it("returns compact text from annotate by default and an image only when preview=true", async () => {
     const { platform } = mockPlatform()
     const solver = createSolver({ platform, pages: [{ width: 400, height: 600 }] })

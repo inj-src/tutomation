@@ -84,17 +84,26 @@ export async function stripImages(value: unknown, seen: Map<string, TraceImage>)
   return value
 }
 
-/** The completed response from a Responses API stream, else the parsed JSON, else the text itself. */
+/**
+ * The completed response from a Responses API stream. A stream cut before it completed (the solver's turn ends
+ * at its finish tool) gives the response as created, with the output items that were done, and `cut: true`.
+ * Anything else: the parsed JSON, else the text itself.
+ */
 export function parseReply(text: string): unknown {
   let completed: unknown
+  let created: Record<string, unknown> | null = null
+  const output: { index: number; item: unknown }[] = []
   for (const line of text.split("\n")) {
     if (!line.startsWith("data:")) continue
     try {
-      const event = JSON.parse(line.slice(5).trim()) as { type?: string; response?: unknown }
+      const event = JSON.parse(line.slice(5).trim()) as { type?: string; response?: Record<string, unknown>; item?: unknown; output_index?: number }
       if (event.type === "response.completed" || event.type === "response.incomplete" || event.type === "response.failed") completed = event.response
+      else if (event.type === "response.created" && event.response) created = event.response
+      else if (event.type === "response.output_item.done") output.push({ index: event.output_index ?? output.length, item: event.item })
     } catch {}
   }
   if (completed !== undefined) return completed
+  if (created) return { ...created, output: output.sort((a, b) => a.index - b.index).map((o) => o.item), cut: true }
   try {
     return JSON.parse(text)
   } catch {
@@ -108,11 +117,20 @@ export function createTraceRecorder(started = Date.now()) {
   const images = new Map<string, TraceImage>()
   const pending: Promise<unknown>[] = []
   const tools = new Map<string, TraceStep>()
+  /** Replies still being read, each with how to close its record early. */
+  const open = new Map<TraceExchange, () => void>()
   let text: TraceStep | null = null
   let seq = 0
 
   async function bodyOf(input: Request | string | URL, init?: RequestInit) {
-    const body = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined)
+    let body: unknown = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined)
+    // libfx hands its request bodies over as bytes copied out of WebAssembly memory.
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+      const bytes = body instanceof ArrayBuffer ? new Uint8Array(body) : new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+      const encoding = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get("content-encoding")
+      if (encoding) return { encoded: encoding, bytes: bytes.length }
+      body = new TextDecoder().decode(bytes)
+    }
     if (typeof body !== "string") return body === undefined ? null : { unreadable: Object.prototype.toString.call(body) }
     try {
       return JSON.parse(body) as unknown
@@ -145,14 +163,48 @@ export function createTraceRecorder(started = Date.now()) {
           throw error
         })
         exchange.status = response.status
-        const read = response
-          .clone()
-          .text()
-          .then((t) => (exchange.response = parseReply(t)))
-          .catch((error: unknown) => (exchange.response = { readError: error instanceof Error ? error.message : String(error) }))
-          .finally(() => (exchange.ms = Date.now() - started - exchange.atMs))
-        pending.push(read)
-        return response
+        if (!response.body) {
+          exchange.ms = Date.now() - started - exchange.atMs
+          return response
+        }
+        // The reply is recorded as the agent reads it. A clone would not do: libfx aborts each request once it has
+        // read enough (a turn ends at the solver's finish), which errors a clone before it is read.
+        const decoder = new TextDecoder()
+        let text = ""
+        let settle!: () => void
+        pending.push(new Promise<void>((resolve) => (settle = resolve)))
+        const end = (how?: { readError?: string; cancelled?: boolean; unfinished?: boolean }) => {
+          if (exchange.ms !== null) return
+          exchange.ms = Date.now() - started - exchange.atMs
+          text += decoder.decode()
+          const reply = parseReply(text)
+          exchange.response = how && reply && typeof reply === "object" ? { ...how, reply } : reply
+          settle()
+        }
+        open.set(exchange, () => end({ unfinished: true }))
+        const reader = response.body.getReader()
+        const tapped = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const { done, value } = await reader.read()
+              if (done) {
+                end()
+                controller.close()
+                return
+              }
+              text += decoder.decode(value, { stream: true })
+              controller.enqueue(value)
+            } catch (error) {
+              end({ readError: error instanceof Error ? error.message : String(error) })
+              controller.error(error)
+            }
+          },
+          cancel(reason) {
+            end({ cancelled: true })
+            return reader.cancel(reason)
+          },
+        })
+        return new Response(tapped, { status: response.status, statusText: response.statusText, headers: response.headers })
       }
     },
 
@@ -187,6 +239,8 @@ export function createTraceRecorder(started = Date.now()) {
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([Promise.all(pending), new Promise((done) => (timer = setTimeout(done, 5_000)))])
       clearTimeout(timer)
+      // A reply nobody read to its end keeps what was read of it.
+      for (const [exchange, close] of open) if (exchange.ms === null) close()
       return { exchanges, steps, images: [...images.values()] }
     },
   }

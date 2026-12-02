@@ -36,4 +36,41 @@ describe("trace", () => {
     expect(trace.steps.map((s) => [s.kind, s.name ?? s.output])).toEqual([["text", "Looking"], ["tool", "annotate"]])
     expect(trace.steps[1]!.output).toBe("ok")
   })
+
+  it("records a byte request body, and a reply the agent cut off midway, as libfx does", async () => {
+    const recorder = createTraceRecorder()
+    const events = [
+      { type: "response.created", response: { id: "r3", model: "m" } },
+      { type: "response.output_item.done", output_index: 1, item: { type: "function_call", name: "finish" } },
+      { type: "response.output_item.done", output_index: 0, item: { type: "reasoning" } },
+    ]
+    const encoder = new TextEncoder()
+    const fetch = recorder.fetch(
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const e of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`))
+              // The stream stays open: the agent stops reading and aborts.
+            },
+          }),
+        ),
+    )
+    const response = await fetch("https://example.test/responses", { method: "POST", body: encoder.encode(JSON.stringify({ model: "m", input: [] })) })
+    const reader = response.body!.getReader()
+    for (let i = 0; i < events.length; i++) await reader.read()
+    await reader.cancel(new DOMException("This operation was aborted", "AbortError"))
+    const trace = await recorder.finish()
+    expect(trace.exchanges[0]!.request).toEqual({ model: "m", input: [] })
+    expect(trace.exchanges[0]!.response).toEqual({ cancelled: true, reply: { id: "r3", model: "m", output: [{ type: "reasoning" }, { type: "function_call", name: "finish" }], cut: true } })
+  })
+
+  it("keeps what was read of a reply nobody finished reading", async () => {
+    const recorder = createTraceRecorder()
+    const fetch = recorder.fetch(async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"partial"')) })))
+    const reader = (await fetch("https://example.test/models")).body!.getReader()
+    await reader.read()
+    const trace = await recorder.finish()
+    expect(trace.exchanges[0]!.response).toEqual({ unfinished: true, reply: { raw: '{"partial"', truncated: false } })
+  }, 10_000)
 })

@@ -15,6 +15,20 @@
       "when": 1796187352102,
       "tag": "0001_driver_files_question_html",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796188216391,
+      "tag": "0002_images_on_disk",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796188252968,
+      "tag": "0003_drop_image_data",
+      "breakpoints": true
     }
   ]
 }

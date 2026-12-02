@@ -5,9 +5,10 @@
  * decided. It holds real student scripts: the database is local and never leaves
  * this machine.
  *
- * Images are stored once, by the SHA-256 of their bytes, as base64; every other
- * table points at them by that hash. Inside stored model requests, each image's
- * data URL is replaced with `sha256:<hash>`.
+ * Images are files on disk, outside the repo, one per SHA-256 of their bytes
+ * (src/images.ts); the `images` table lists them and every other table points
+ * at them by that hash. Inside stored model requests, each image's data URL is
+ * replaced with `sha256:<hash>`.
  */
 import { boolean, index, integer, jsonb, pgTable, primaryKey, real, serial, text, timestamp, unique } from "drizzle-orm/pg-core"
 
@@ -17,8 +18,8 @@ export const images = pgTable("images", {
   sha256: text("sha256").primaryKey(),
   mime: text("mime").notNull(),
   bytes: integer("bytes").notNull(),
-  /** The file's bytes, base64. */
-  data: text("data").notNull(),
+  /** The file under the images folder (`ab/ab12….jpg`). */
+  path: text("path").notNull(),
   createdAt: created(),
 })
 

@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src scripts",
     "generate": "drizzle-kit generate",
-    "backfill": "tsx scripts/backfill.ts"
+    "backfill": "tsx scripts/backfill.ts",
+    "move-images": "tsx scripts/move-images.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

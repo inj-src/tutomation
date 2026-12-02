@@ -8,6 +8,12 @@ scripts: it stays on this machine and is never committed or uploaded.
   5433), reached over its Unix socket with peer authentication, so no password
   is stored. `DATABASE_URL` overrides it. Schema and migrations:
   `packages/dataset` (Drizzle); migrations run on connect.
+- **Images:** files on disk, outside the repo, named by the SHA-256 of their
+  bytes: `~/.local/share/tutomation/images/ab/ab12….jpg`
+  (`DATASET_IMAGES_DIR` overrides it). The `images` table lists each one's
+  hash, type, size and path there. A database from before 2 December keeps
+  them as base64: `pnpm --filter @repo/dataset move-images` moves them out,
+  and migration 0003 will not run until it has.
 - **What fills it:**
   - The runs server (`apps/extension/dev/runs-server.ts`, started by `pnpm dev`)
     saves every graded script the dev build sends, and every solve that failed
@@ -26,7 +32,7 @@ scripts: it stays on this machine and is never committed or uploaded.
 
 | Table | One row per |
 |---|---|
-| `images` | image, by SHA-256 of its bytes, base64 in `data` |
+| `images` | image, by SHA-256 of its bytes; its file under the images folder in `path` |
 | `questions` | portal question key; latest screenshot; the question and sample answer as the page served them (HTML and its font styles) and as Markdown (Bangla in Unicode, maths in TeX) |
 | `scripts` | student script for a question; its page images in order |
 | `attempts` | grading: model, marks, summary, confidence, flags, marks on the pages with boxes, metrics, tokens, note of a re-solve, git commit, the whole `solution.json` or `result.json` |
@@ -61,8 +67,9 @@ where a.source = 'extension' and a.model like 'gpt-6.1-terra%' and d.decision = 
 order by a.id, e.seq;
 ```
 
-An image a request refers to as `sha256:<hash>`:
+An image a request refers to as `sha256:<hash>` is the file at `path`, under
+the images folder:
 
 ```sql
-select mime, data from images where sha256 = '<hash>';
+select mime, path from images where sha256 = '<hash>';
 ```

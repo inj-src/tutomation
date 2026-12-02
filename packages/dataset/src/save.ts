@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { sql } from "drizzle-orm"
 
 import type { Dataset } from "./db"
+import { writeImage } from "./images"
 import { attemptImages, attempts, decisions, driverCalls, driverEvents, exchanges, files, images, questions, scripts, steps } from "./schema"
 import type { Trace } from "./trace"
 
@@ -50,13 +51,13 @@ type Tx = Parameters<Parameters<Dataset["db"]["transaction"]>[0]>[0]
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 
-async function putImages(tx: Tx, files: ImageFile[]) {
+/** Writes each image's file (once) and lists it; resolves to their hashes in order. */
+async function putImages(tx: Tx, dir: string, files: ImageFile[]) {
   const rows = new Map(files.map((f) => [sha256(f.bytes), f]))
-  if (rows.size)
-    await tx
-      .insert(images)
-      .values([...rows].map(([hash, f]) => ({ sha256: hash, mime: f.mime, bytes: f.bytes.length, data: Buffer.from(f.bytes).toString("base64") })))
-      .onConflictDoNothing()
+  if (rows.size) {
+    const values = await Promise.all([...rows].map(async ([hash, f]) => ({ sha256: hash, mime: f.mime, bytes: f.bytes.length, path: await writeImage(dir, hash, f.mime, f.bytes) })))
+    await tx.insert(images).values(values).onConflictDoNothing()
+  }
   return files.map((f) => sha256(f.bytes))
 }
 
@@ -75,11 +76,11 @@ const numberOr = (value: string | undefined) => (value !== undefined && /^\d+$/.
  * attempt again (same script, source, variant and time) changes nothing.
  * Resolves to the attempt's id, or null when it was already saved.
  */
-export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Promise<number | null> {
+export async function saveAttempt({ db, imagesDir }: Dataset, capture: AttemptCapture): Promise<number | null> {
   const { question, script, attempt, trace } = withoutNul(capture)
   const [examId = "", courseId, subjectId, set, serial, version] = question.key.split("~")
   return db.transaction(async (tx) => {
-    const [referenceSha] = await putImages(tx, [question.reference])
+    const [referenceSha] = await putImages(tx, imagesDir, [question.reference])
     await tx
       .insert(questions)
       .values({
@@ -113,7 +114,7 @@ export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Pro
           updatedAt: sql`now()`,
         },
       })
-    const pageShas = await putImages(tx, script.pages)
+    const pageShas = await putImages(tx, imagesDir, script.pages)
     const [scriptRow] = await tx
       .insert(scripts)
       .values({ questionKey: question.key, portalId: script.portalId, flow: question.flow, maxMarks: question.maxMarks, pageShas, folder: script.folder })
@@ -153,8 +154,8 @@ export async function saveAttempt({ db }: Dataset, capture: AttemptCapture): Pro
       .returning({ id: attempts.id })
     if (!row) return null
 
-    const annotated = await putImages(tx, attempt.annotated)
-    const sent = trace ? await putImages(tx, trace.images) : []
+    const annotated = await putImages(tx, imagesDir, attempt.annotated)
+    const sent = trace ? await putImages(tx, imagesDir, trace.images) : []
     const shown = [...annotated.map((sha, idx) => ({ kind: "annotated", idx, sha256: sha })), ...sent.map((sha, idx) => ({ kind: "sent", idx, sha256: sha }))]
     if (shown.length) await tx.insert(attemptImages).values(shown.map((s) => ({ attemptId: row.id, ...s })))
     if (trace?.exchanges.length)
@@ -230,12 +231,13 @@ export interface DriverImage {
  * Saves driver calls; a call already saved gains its request and reply if it had none.
  * `images` are the ones their requests name as `sha256:<hash>`, base64. Resolves to how many calls were new.
  */
-export async function saveDriverCalls({ db }: Dataset, entries: DriverCallEntry[], shown: DriverImage[] = []) {
+export async function saveDriverCalls({ db, imagesDir }: Dataset, entries: DriverCallEntry[], shown: DriverImage[] = []) {
   const valid = shown.filter((i) => i && /^[0-9a-f]{64}$/.test(i.sha256) && typeof i.mime === "string" && typeof i.data === "string")
   for (const image of valid) {
     const bytes = Buffer.from(image.data, "base64")
     if (sha256(bytes) !== image.sha256) continue
-    await db.insert(images).values({ sha256: image.sha256, mime: image.mime, bytes: bytes.length, data: image.data }).onConflictDoNothing()
+    const path = await writeImage(imagesDir, image.sha256, image.mime, bytes)
+    await db.insert(images).values({ sha256: image.sha256, mime: image.mime, bytes: bytes.length, path }).onConflictDoNothing()
   }
   const rows = withoutNul(entries)
     .filter((e) => e && typeof e.model === "string" && !Number.isNaN(Date.parse(e.at)))

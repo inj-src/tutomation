@@ -2,9 +2,13 @@ import { sql } from "drizzle-orm"
 import pg from "pg"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
-import { openDataset, type Dataset } from "./db"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
+import { openDataset, type Dataset } from "./db"
 import { saveAttempt, saveDecisions, saveDriverCalls, saveDriverEvents, saveFile, type AttemptCapture } from "./save"
 import { DEFAULT_DATABASE_URL } from "./url"
 
@@ -29,11 +33,16 @@ const up = await reachable()
 
 describe.skipIf(!up)("saveAttempt", () => {
   let dataset: Dataset
+  let imagesDir: string
   beforeAll(async () => {
-    dataset = await openDataset(TEST_URL)
+    imagesDir = await mkdtemp(join(tmpdir(), "dataset-images-"))
+    dataset = await openDataset(TEST_URL, imagesDir)
     await dataset.db.execute(sql`truncate images, questions, scripts, attempts, attempt_images, exchanges, steps, decisions, driver_calls, driver_events, files restart identity cascade`)
   })
-  afterAll(() => dataset?.close())
+  afterAll(async () => {
+    await dataset?.close()
+    await rm(imagesDir, { recursive: true, force: true })
+  })
 
   const bytes = (n: number) => new Uint8Array([n, n + 1, n + 2])
   const capture: AttemptCapture = {
@@ -66,6 +75,11 @@ describe.skipIf(!up)("saveAttempt", () => {
     expect(await count("steps")).toBe(1)
     const [question] = (await dataset.db.execute(sql`select set, serial, version from questions`)).rows
     expect(question).toEqual({ set: 1, serial: 10, version: 1 })
+    // Each image is a file named by its hash, the database holding its path only.
+    const rows = (await dataset.db.execute(sql`select sha256, path from images`)).rows as { sha256: string; path: string }[]
+    for (const row of rows) {
+      expect(createHash("sha256").update(await readFile(join(imagesDir, row.path))).digest("hex")).toBe(row.sha256)
+    }
   })
 
   it("keeps a re-solve as its own attempt", async () => {
@@ -98,6 +112,7 @@ describe.skipIf(!up)("saveAttempt", () => {
     expect(row).toEqual({ request: { prompt: [`sha256:${hash}`] }, response: { text: "ok" }, ms: "900" })
     const shown = (await dataset.db.execute(sql`select sha256 from images where sha256 in (${hash}, ${lying.sha256})`)).rows
     expect(shown).toEqual([{ sha256: hash }])
+    expect(existsSync(join(imagesDir, hash.slice(0, 2), `${hash}.png`))).toBe(true)
   })
 
   it("saves a driver log line once", async () => {

@@ -218,10 +218,14 @@ function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalSt
       // Over several lines, the portion ends where its last line of writing ends, not at the box's right edge
       // (a two-line box as wide as the page put the tick out at the margin, beside nothing).
       const last = h > TICK_ONE_LINE * k ? baselines(ink, box, target).at(-1)?.at(-1) : undefined
+      // A teacher's tick: about two lines tall, starting over the last letters and free to cross the writing round it.
       if (last) {
         const size = TICK_LINE * k
-        raw = tickStrokes(size, { left: last[0] + pen * 2, cy: last[1] - size * 0.6 }, rand)
-      } else raw = tickStrokes(Math.min(Math.max(h * 1.1, 22 * k), 46 * k), { left: box.x2 + pen * 2, cy }, rand)
+        raw = tickStrokes(size, { left: last[0] - size * TICK_INTO, cy: last[1] - size * 0.5 }, rand)
+      } else {
+        const size = Math.min(Math.max(h * 2, 45 * k), 80 * k)
+        raw = tickStrokes(size, { left: box.x2 - size * TICK_INTO, cy }, rand)
+      }
       break
     }
     case "correct": {
@@ -245,8 +249,10 @@ function strokesFor(mark: Mark, box: Rect, k: number, ink: InkMap, oval?: OvalSt
 
 /** A tick box taller than this (in px on an 800-px-wide page) spans more than one line of writing. */
 const TICK_ONE_LINE = 60
-/** A tick's size at the end of a line of writing, as on a line about 32 px tall. */
-const TICK_LINE = 35
+/** A tick's size at the end of a line of writing, as on a line about 32 px tall: about two lines. */
+const TICK_LINE = 60
+/** How far a tick starts back over the writing it ticks, as a share of its size. */
+const TICK_INTO = 0.1
 
 /** A tick or cross may cover this share of another red mark before it steps aside. */
 const OVERLAP_OK = 0.15

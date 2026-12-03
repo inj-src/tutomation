@@ -82,15 +82,16 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
  * and its batching tip are left out.
  */
-export function solverInstructions({ zoom, questionText, compactGrade, singlePage, slimLanguage }: {
+export function solverInstructions({ zoom, questionText, compactGrade, compactSteps, singlePage, slimLanguage }: {
   zoom: boolean
   questionText?: string
   compactGrade?: boolean
+  compactSteps?: boolean
   singlePage?: boolean
   slimLanguage?: QuestionLanguage
 }) {
   const instructions = slimLanguage
-    ? slimInstructions(slimLanguage, zoom, Boolean(compactGrade), questionText !== undefined)
+    ? slimInstructions(slimLanguage, zoom, Boolean(compactGrade), questionText !== undefined, Boolean(compactSteps))
     : INSTRUCTIONS
   let base = instructions
   if (!slimLanguage) {
@@ -106,7 +107,7 @@ export function solverInstructions({ zoom, questionText, compactGrade, singlePag
         .replaceAll("`finish`", "`grade`")
         .replace("with `next: true`", "in an `n` row")
         .replace("as you call annotate", "as you call grade")
-        .replace(/# finish\n[\s\S]*$/, compactResult)
+        .replace(/# finish\n[\s\S]*$/, compactSteps ? compactResultSteps : compactResult)
     } else if (!zoom) {
       base = base.replace("\n4. Call `annotate`", "\n3. Call `annotate`").replace("\n5. Call `finish`", "\n4. Call `finish`")
     }
@@ -129,9 +130,12 @@ ${singlePage ? "a is the page's array of rows." : "a is an array containing one 
 const compactResult = `# grade
 Send m (total from 0 to the maximum), c (confidence from 0 to 1), and a (annotation rows). Send f only for applicable flags: blank, unreadable, wrong-question, not-handwritten, irrelevant. Send s, a brief English summary for the teacher, only when c is below 0.6. Missing or unreadable work earns nothing and that alone does not lower confidence. Call grade once and write nothing afterwards.`
 
-function slimInstructions(language: QuestionLanguage, zoom: boolean, compact: boolean, asText: boolean) {
+const compactResultSteps = `# grade
+First send p, one row per point of the sample answer's mark distribution, in its order: [credit given, credit available, reason]. Give each point the credit the student's own work earns for it. The reason says in under 15 words what earned or lost the credit. Then send m, the sum of the credit given in p, c (confidence from 0 to 1), and a (annotation rows). Send f only for applicable flags: blank, unreadable, wrong-question, not-handwritten, irrelevant. Send s, a brief English summary for the teacher, only when c is below 0.6. Missing or unreadable work earns nothing and that alone does not lower confidence. Call grade once and write nothing afterwards.`
+
+function slimInstructions(language: QuestionLanguage, zoom: boolean, compact: boolean, asText: boolean, steps = false) {
   const wrongQuestion = language === "bangla" ? R["wrong-question"].saq : R["wrong-question"]["saq-english"]
-  const tools = compact ? `${compactRows(true)}\n\n${compactResult}` : `# Tools
+  const tools = compact ? `${compactRows(true)}\n\n${steps ? compactResultSteps : compactResult}` : `# Tools
 Set all marks with annotate and call finish in the same response. Each mark has kind and box {x1,y1,x2,y2}. Choose underline for a wrong fragment, circle for exactly the wrong word or value, tick for a correct portion, correct for one large tick over a correct part, strike for a whole-answer rejection, comment for feedback tied to its writing. Use text for comments, and box the writing, not the margin. Use next:true for the next line below its box. The renderer finds blank paper or extends the page. Add exactly one score mark (kind score, text the numeric total, box the whole answer), except on rejection. Send the same total to finish, plus confidence 0–1, flags (empty if none), and a short English summary for the teacher. Write nothing after finish.`
   return `You are a teacher grading one handwritten Udvash short answer. Grade the scan against ${asText ? "the question and sample answer at the end of these instructions" : "image 1 (question and sample answer with mark distribution). Image 2 is the student's one page"}. The page grid runs x left to right and y top to bottom, both 0–100. Boxes use those units on the upright page. If the scan is sideways or inverted, use rotate first.${zoom ? " Use zoom on genuinely hard-to-read writing and batch regions if needed. The finer grid uses the same units." : ""}
 

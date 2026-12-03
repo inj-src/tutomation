@@ -3,7 +3,7 @@
  * scripts in runs/, for each A/B variant, and writes the annotated pages next to v1's output.
  *
  *   pnpm --filter @repo/annotate prototype --models gpt-6.1-terra:low --snap on --preview-grid off --align on --runs <held-out-list>
- *   Add --compact-grade --palette --slim-prompt --question-languages <json> --reference-first --scale 1.5 --sharpen for the combined experiment.
+ *   Add --compact-grade [--steps] --palette --slim-prompt --question-languages <json> --reference-first --scale 1.5 --sharpen for the combined experiment.
  *
  * Output: runs/<run>/v3/snap-<on|off>_pgrid-<on|off>/{page-N.png, result.json, transcript.md}
  */
@@ -50,6 +50,8 @@ const { values: args } = parseArgs({
     // One prompt cache key per question and variant, as the extension sends (off: libfx's random session per script).
     "cache-key": { type: "string", default: "on" },
     "compact-grade": { type: "boolean", default: false },
+    // With --compact-grade: one credit row per mark-distribution point, with a short reason, before the total.
+    steps: { type: "boolean", default: false },
     palette: { type: "boolean", default: false },
     "slim-prompt": { type: "boolean", default: false },
     "reference-first": { type: "boolean", default: false },
@@ -73,8 +75,8 @@ const limitedFetch: typeof fetch = async (input, init) => {
 }
 
 type Variant = SolverOptions & { model: SolverModel; reference?: "image" | "text" }
-const experiments = { compactGrade: args["compact-grade"], palette: args.palette, slimPrompt: args["slim-prompt"], referenceFirst: args["reference-first"], sharpen: args.sharpen }
-const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${v.alignTiles ? "_align" : ""}${v.reference === "text" ? "_reftext" : ""}${v.compactGrade ? "_grade" : ""}${v.palette ? "_palette" : ""}${v.slimPrompt ? "_slim" : ""}${v.referenceFirst ? "_reffirst" : ""}${v.sharpen ? "_sharp" : ""}${args.tag ? `_${args.tag}` : ""}`
+const experiments = { compactGrade: args["compact-grade"], compactSteps: args.steps, palette: args.palette, slimPrompt: args["slim-prompt"], referenceFirst: args["reference-first"], sharpen: args.sharpen }
+const variantName = (v: Variant) => `${solverModelName(v.model)}_snap-${v.snap ? "on" : "off"}_pgrid-${v.previewGrid ? "on" : "off"}${v.zoom && v.zoom !== "on" ? `_zoom-${v.zoom}` : ""}${v.firstScale !== 2 ? `_scale-${v.firstScale}` : ""}${v.alignTiles ? "_align" : ""}${v.reference === "text" ? "_reftext" : ""}${v.compactGrade ? "_grade" : ""}${v.compactGrade && v.compactSteps ? "-steps" : ""}${v.palette ? "_palette" : ""}${v.slimPrompt ? "_slim" : ""}${v.referenceFirst ? "_reffirst" : ""}${v.sharpen ? "_sharp" : ""}${args.tag ? `_${args.tag}` : ""}`
 
 /** @napi-rs/canvas as the solver's canvas platform. */
 const platform: Platform = {

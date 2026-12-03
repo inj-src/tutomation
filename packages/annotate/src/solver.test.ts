@@ -342,6 +342,19 @@ describe("compact grading", () => {
     ])
   })
 
+  it("checks the total against per-point credit with compactSteps", async () => {
+    const solver = createSolver({ platform: mockPlatform(() => 255).platform, pages, options: { ...options, compactSteps: true } })
+    await solver.prompt({ reference: "REF", maxMarks: 2.5 })
+    const tool = solver.tools.find((t) => t.name === "grade")!
+    expect(Object.keys((tool.inputSchema as { properties: object }).properties)).toEqual(["p", "m", "c", "a", "f", "s"])
+    expect(solver.instructions).toContain("one row per point of the sample answer's mark distribution")
+    const grade = (input: object) => tool.execute(input as never)
+    expect(await grade({ p: [], m: 1, c: 0.8, a: [line] })).toContain("one row per point")
+    expect(await grade({ p: [[1.5, 1, "too much"]], m: 1.5, c: 0.8, a: [line] })).toContain("from 0 to the credit available")
+    expect(await grade({ p: [[1, 1, "law right"], [0, 1.5, "wrong sign"]], m: 1.5, c: 0.8, a: [line] })).toContain("must equal the sum")
+    expect(await grade({ p: [[1, 1, "law right"], [0.5, 1.5, "wrong sign"]], m: 1.5, c: 0.8, a: [line] })).toBe("Recorded.")
+  })
+
   it("keeps next-line comments and the score on the first page of an ordinary answer", async () => {
     const solver = createSolver({ platform: mockPlatform().platform, pages: [...pages, ...pages], options })
     const grade = solver.tools.find((tool) => tool.name === "grade")!

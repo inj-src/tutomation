@@ -2,7 +2,7 @@ import { drawGrid, GRID_MARGIN } from "./grid"
 import { answerBounds, inkMap, isSingleColour, overlapArea, type InkMap } from "./ink"
 import { commentProblems, commentsTooLong } from "./comment-text"
 import { REFERENCE_BOUNDARY, withReferenceFirst } from "./cache-key"
-import { compactGradeSchema, decodeRows, MIN_SUMMARY_CONFIDENCE, type CompactGrade } from "./compact-grade"
+import { compactGradeSchema, decodeRows, stepCredit, MIN_SUMMARY_CONFIDENCE, type CompactGrade } from "./compact-grade"
 import { drawMarks, extensionOf, placeMarks, type PlacedMark } from "./render"
 import { FLAGS, plainDashes, REJECTIONS, rejectionComments, sameComment, UPLOAD_ERROR_COMMENT, type QuestionLanguage, type ScriptFlow } from "./rules"
 import { sharpenPage } from "./sharpen"
@@ -69,6 +69,13 @@ export interface SolverOptions {
    */
   alignTiles?: boolean
   compactGrade?: boolean
+  /**
+   * With \`compactGrade\`: one credit row per mark-distribution point, with a short reason, before the total,
+   * which must be their sum. Off by default. On 2026-12-03, against the live grade on 73 held-out scans of one
+   * question: 56 exact against the baseline's 60, no misses of a mark or more, output 195 tokens against 348.
+   * Sending the annotation rows before a free total instead under-graded (49 exact, 5 misses, 20 under against 13).
+   */
+  compactSteps?: boolean
   palette?: boolean
   slimPrompt?: boolean
   referenceFirst?: boolean
@@ -466,10 +473,15 @@ export function createSolver(input: {
   const grade = {
     name: "grade",
     description: "Records the total and feedback in one call. The score is drawn automatically.",
-    inputSchema: compactGradeSchema(pages.length === 1),
+    inputSchema: compactGradeSchema(pages.length === 1, options.compactSteps),
     idempotent: false,
-    execute({ m, c, a, f = [], s = "" }: CompactGrade) {
+    execute({ p, m, c, a, f = [], s = "" }: CompactGrade) {
       if (!Number.isFinite(m)) return "Error: m must be a finite total."
+      if (options.compactSteps) {
+        const credit = stepCredit(p)
+        if (typeof credit === "string") return `Error: ${credit} Call grade again.`
+        if (Math.abs(credit - m) > 0.01) return `Error: m (${m}) must equal the sum of the credit given in p (${credit}). Correct p or m and call grade again.`
+      }
       if (typeof c !== "number" || !(c >= 0 && c <= 1)) return "Error: c must be a number from 0 to 1."
       if (!Array.isArray(f) || f.some((flag) => !FLAGS.some((allowed) => allowed === flag))) return "Error: f must contain only the listed flags."
       if (typeof s !== "string" || (c < MIN_SUMMARY_CONFIDENCE && !s.trim())) return `Error: provide a brief English summary in s when c is below ${MIN_SUMMARY_CONFIDENCE}.`
@@ -508,7 +520,7 @@ export function createSolver(input: {
 
   return {
     tools: zoom ? availableTools : availableTools.filter((tool) => tool.name !== "zoom"),
-    instructions: solverInstructions({ zoom, questionText: input.questionText, compactGrade: options.compactGrade, singlePage: pages.length === 1, slimLanguage: options.slimPrompt && pages.length === 1 && input.flow === "saq" ? input.questionLanguage : undefined }),
+    instructions: solverInstructions({ zoom, questionText: input.questionText, compactGrade: options.compactGrade, compactSteps: options.compactSteps, singlePage: pages.length === 1, slimLanguage: options.slimPrompt && pages.length === 1 && input.flow === "saq" ? input.questionLanguage : undefined }),
     wrapFetch: (base: typeof fetch) => options.referenceFirst ? withReferenceFirst(base, input.questionText === undefined) : base,
     /** Whether the solver was offered `zoom`. */
     zoom,

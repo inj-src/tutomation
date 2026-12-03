@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { questionCacheKey, withPromptCacheKey } from "./cache-key"
+import { questionCacheKey, REFERENCE_BOUNDARY, withPromptCacheKey, withReferenceFirst } from "./cache-key"
 
 const RESPONSES = "https://chatgpt.com/backend-api/codex/responses"
 
@@ -39,4 +39,28 @@ describe("questionCacheKey", () => {
     expect(await questionCacheKey("m", a)).not.toBe(await questionCacheKey("m", new Uint8Array([1, 2, 4])))
     expect(await questionCacheKey("m", a)).not.toBe(await questionCacheKey("n", a))
   })
+})
+
+it("splits libfx's combined user content after the reusable reference", async () => {
+  const inputText = (text: string) => ({ type: "input_text", text })
+  const image = (data: string) => ({ type: "input_image", image_url: `data:image/png;base64,${data}` })
+  const reference = "Maximum marks for this question: 2.5. Image 1 is the question and sample answer.\n#1 A correction"
+  const script = "The script has one page."
+  const instructions = { role: "developer", content: [inputText("Grade the script.")] }
+  const toolOutput = { type: "function_call_output", output: "Zoomed page." }
+  const body = { input: [instructions, { role: "user", content: [inputText(`${reference}\n${REFERENCE_BOUNDARY}\n\n${script}`), image("reference"), image("script")] }, toolOutput], store: false }
+  const base: typeof fetch = async (request) => new Response(await (request as Request).text(), { headers: { "session-id": (request as Request).headers.get("session-id") ?? "" } })
+  const fetch = withReferenceFirst(withPromptCacheKey(base, "question-key"), true)
+  const options = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
+  const url = "https://example.invalid/responses"
+  const response = await fetch(url, options)
+  const sent = await response.json()
+  expect(sent).toEqual({
+    ...body,
+    prompt_cache_key: "question-key",
+    input: [instructions, { role: "user", content: [inputText(reference), image("reference")] }, { role: "user", content: [inputText(script), image("script")] }, toolOutput],
+  })
+  expect(response.headers.get("session-id")).toBe("question-key")
+  expect(await (await fetch(url, { ...options, body: JSON.stringify(sent) })).json()).toEqual(sent)
+  expect(await (await fetch("https://example.invalid/models", options)).json()).toEqual(body)
 })

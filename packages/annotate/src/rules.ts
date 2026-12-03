@@ -6,6 +6,7 @@
 
 /** In-branch scripts are written on paper and scanned (SAQ); online written scripts are phone photos the student uploads. */
 export type ScriptFlow = "saq" | "online-written"
+export type QuestionLanguage = "bangla" | "english"
 
 /** Why a whole answer is struck through and given 00; also the `finish` flag that says so. */
 export type Rejection = "wrong-question" | "not-handwritten" | "irrelevant"

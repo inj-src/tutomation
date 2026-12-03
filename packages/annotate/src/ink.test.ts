@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { baselines, blankSpot, type Path, inkMap, inkIn, isSingleColour, nextLineSpot, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
+import { answerBounds, baselines, blankSpot, type Path, inkMap, inkIn, isSingleColour, nextLineSpot, offIn, scoreSpot, overlapArea, snapToInk } from "./ink"
 
 const blankPage = (width: number, height: number) => inkMap({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
 
@@ -79,6 +79,17 @@ describe("snapping", () => {
     expect(box.y2 - box.y1).toBeLessThan(30)
     expect(box.x2).toBeLessThan(212)
   })
+})
+
+it("keeps the printed margin outside the SAQ answer's score box", () => {
+  const ink = page(400, 400, [
+    { x1: 30, y1: 40, x2: 200, y2: 47 },
+    { x1: 24, y1: 70, x2: 250, y2: 78 },
+    { x1: 390, y1: 0, x2: 392, y2: 400 },
+    { x1: 394, y1: 210, x2: 398, y2: 350 },
+  ])
+  expect(answerBounds(ink, true)).toEqual({ x1: 24, y1: 40, x2: 250, y2: 78 })
+  expect(answerBounds(ink)?.y2).toBe(350)
 })
 
 describe("score beside the right part", () => {

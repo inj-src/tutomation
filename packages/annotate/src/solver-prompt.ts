@@ -1,5 +1,5 @@
 import { MAX_COMMENT_FORMULAS, MAX_COMMENT_LINES, MAX_SAME_WRITING_LINES } from "./comment-text"
-import { REJECTION_COMMENTS as R } from "./rules"
+import { REJECTION_COMMENTS as R, type QuestionLanguage } from "./rules"
 
 /** Instructions for the solver agent. Shared by the prototype and the extension. */
 const INSTRUCTIONS = `
@@ -82,14 +82,75 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
  * and its batching tip are left out.
  */
-export function solverInstructions({ zoom, questionText }: { zoom: boolean; questionText?: string }) {
-  const base = questionText === undefined ? INSTRUCTIONS : INSTRUCTIONS.replace(IMAGE_INPUTS, TEXT_INPUTS).replace(" (image 1)", " (the question text)")
+export function solverInstructions({ zoom, questionText, compactGrade, singlePage, slimLanguage }: {
+  zoom: boolean
+  questionText?: string
+  compactGrade?: boolean
+  singlePage?: boolean
+  slimLanguage?: QuestionLanguage
+}) {
+  const instructions = slimLanguage
+    ? slimInstructions(slimLanguage, zoom, Boolean(compactGrade), questionText !== undefined)
+    : INSTRUCTIONS
+  let base = instructions
+  if (!slimLanguage) {
+    if (questionText !== undefined) base = base.replace(IMAGE_INPUTS, TEXT_INPUTS).replace(" (image 1)", " (the question text)")
+    if (!zoom) base = base.replace(ZOOM_STEP, "").replace(ZOOM_TIP, "")
+    if (compactGrade) {
+      base = base
+        .replace(/\n[34]\. Call `annotate`[^\n]*\n5\. Call `finish`[^\n]*/, "\n4. Once you can read and grade the whole script, call `grade` once with all feedback and the total.")
+        .replace(/- call `annotate` for all pages[^\n]*/, "- call `grade` after all rotations or zooms have returned.")
+        .replace(/# Marks\n[\s\S]*?(?=\n# Marking style)/, `${compactRows(Boolean(singlePage))}\n`)
+        .replace(/- One score for the whole answer:[^\n]*\n/, "")
+        .replace("a score of 00 at the top of the answer, and one comment", "one comment")
+        .replaceAll("`finish`", "`grade`")
+        .replace("with `next: true`", "in an `n` row")
+        .replace("as you call annotate", "as you call grade")
+        .replace(/# finish\n[\s\S]*$/, compactResult)
+    } else if (!zoom) {
+      base = base.replace("\n4. Call `annotate`", "\n3. Call `annotate`").replace("\n5. Call `finish`", "\n4. Call `finish`")
+    }
+  }
   const question = questionText === undefined ? "" : `\n# The question and sample answer\n\n${questionText.trim()}\n`
-  if (zoom) return base + question
-  return base.replace(ZOOM_STEP, "")
-    .replace(ZOOM_TIP, "")
-    .replace("\n4. Call \`annotate\`", "\n3. Call \`annotate\`")
-    .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`") + question
+  return base + question
+}
+
+function compactRows(singlePage: boolean) {
+  return `# Annotation rows
+${singlePage ? "a is the page's array of rows." : "a is an array containing one array of rows per page, in page order. Use [] for a page with no feedback or an upload fault."} Each row is [kind,x1,y1,x2,y2] or [kind,x1,y1,x2,y2,"comment"]. Coordinates tightly enclose the relevant writing in grid units. Example ["c",24,30,29,36,"$v^2$"] circles the wrong formula and adds its correction on the same writing.
+- u: underline the wrong line or fragment. Append the short comment when about that same box.
+- c: circle only the wrong word, number or formula. Append its correction.
+- t: small tick to the right of a correct portion. k: one large tick across a fully correct part or answer.
+- s: strike through the whole answer only for a rejection. Use a separate m row for the required fixed comment.
+- m: standalone comment for a different box, with text as the last item. n: same with the next line of working below its box.
+- The score is drawn automatically from m (the total). It is omitted for a rejected answer. Never send a score row.`
+}
+
+const compactResult = `# grade
+Send m (total from 0 to the maximum), c (confidence from 0 to 1), and a (annotation rows). Send f only for applicable flags: blank, unreadable, wrong-question, not-handwritten, irrelevant. Send s, a brief English summary for the teacher, only when c is below 0.6. Missing or unreadable work earns nothing and that alone does not lower confidence. Call grade once and write nothing afterwards.`
+
+function slimInstructions(language: QuestionLanguage, zoom: boolean, compact: boolean, asText: boolean) {
+  const wrongQuestion = language === "bangla" ? R["wrong-question"].saq : R["wrong-question"]["saq-english"]
+  const tools = compact ? `${compactRows(true)}\n\n${compactResult}` : `# Tools
+Set all marks with annotate and call finish in the same response. Each mark has kind and box {x1,y1,x2,y2}. Choose underline for a wrong fragment, circle for exactly the wrong word or value, tick for a correct portion, correct for one large tick over a correct part, strike for a whole-answer rejection, comment for feedback tied to its writing. Use text for comments, and box the writing, not the margin. Use next:true for the next line below its box. The renderer finds blank paper or extends the page. Add exactly one score mark (kind score, text the numeric total, box the whole answer), except on rejection. Send the same total to finish, plus confidence 0–1, flags (empty if none), and a short English summary for the teacher. Write nothing after finish.`
+  return `You are a teacher grading one handwritten Udvash short answer. Grade the scan against ${asText ? "the question and sample answer at the end of these instructions" : "image 1 (question and sample answer with mark distribution). Image 2 is the student's one page"}. The page grid runs x left to right and y top to bottom, both 0–100. Boxes use those units on the upright page. If the scan is sideways or inverted, use rotate first.${zoom ? " Use zoom on genuinely hard-to-read writing and batch regions if needed. The finer grid uses the same units." : ""}
+
+# Grade the work
+- Follow the question and each point in the sample answer's mark distribution. Check signs, polarity, units, labels and substitutions. Award marks only in its units, ordinarily 0.5 or 1. Deduct 0.5 or the whole point for a slip, with 0.25 only if the rubric explicitly awards 0.25.
+- Where the method is right and the result has a slip, retain credit for correct work and deduct the result's share. A result supplied by the question earns credit only if the student's own valid steps reach it. If the reasoning breaks before that result, mark the first break and grade only the valid work. No tick for a copied result.
+- Give no credit for missing or unreadable work. Grade what can be read, and leave unattempted parts unmarked. Mark every lost rubric point in any attempted part with a short, specific correction at the relevant writing. Mark correct portions with small ticks, or a large tick for a fully correct part. Use underlines and circles for errors. Never draw a cross.
+
+# Comments
+- Write in ${language === "bangla" ? "Bangla in Bengali script even when the handwriting uses English or only formulas" : "English"}. Keep technical symbols and terms as written. Give only the expected term, condition, formula, or value. Skip generic labels like "incomplete" and words that just say missing or wrong.
+- Circle a wrong word or value and give its replacement. Underline an incomplete line and give the missing item at the end of that part. In calculations, mark only the first wrong step and show its correction. If work stops early, give one next step in the student's method and, if needed, the final result on a second line. Use ${compact ? "an n row with the last line's box" : "next:true on the comment with the last line's box"}. Keep each note to ${MAX_COMMENT_LINES} lines and ${MAX_COMMENT_FORMULAS} formulas, and all notes about the same writing to ${MAX_SAME_WRITING_LINES} lines and ${MAX_COMMENT_FORMULAS} formulas combined. Do not write a worked solution.
+- Typeset maths and units in LaTeX using single dollar signs, and chemistry with $\\ce{...}$. Keep ordinary words outside maths. Use a plain hyphen instead of long dashes.
+
+# Exceptional scripts
+- Blank (including a question number alone): flag blank, total 0, and add one comment with the key line(s) of the sample solution, at most two lines. ${compact ? "The tool adds 00 automatically." : "Place the score 00 at the top."}
+- An outright rejection gets one strike through the whole answer, the matching exact comment, zero total, and the matching flag. The page has no score. For wrong-question write "${wrongQuestion}". For a typed, printed or downloaded response, use not-handwritten and "${R["not-handwritten"][language]}". For completely unrelated writing or pictures, use irrelevant and "${R.irrelevant[language]}". Grade weak or partly right work normally.
+- Flag unreadable when applicable. Skip a page already marked as a flat-colour upload fault and give it zero credit. The renderer writes whole-number scores with two digits.
+
+${tools}`
 }
 
 const IMAGE_INPUTS = `- The first image is the question and the sample answer with its mark distribution. Grade against it.

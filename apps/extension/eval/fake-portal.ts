@@ -59,7 +59,31 @@ export interface PortalSetup {
   staleTab?: string
   /** The running check gives only exam, subject and set, as the extension read it before 2026-11-29. */
   partialRunning?: boolean
+  /** A submit lands on the login page (the session ended); nothing is saved. */
+  loginOnSubmit?: boolean
+  /** How long the tab takes, in ms, for `timedBrowser` (each 0 if not given). */
+  timing?: TabTiming
 }
+
+/**
+ * The live tab's delays: the submit's POST and redirect until the answer replaces the page, that page's
+ * HTML (DOMContentLoaded), the content script starting after it (document_idle: up to 200 ms later), the
+ * page's other assets until the tab is "complete", one student image, the running check, and the page's
+ * own Submit gate (EvaluationTime) from when its content script started.
+ */
+export interface TabTiming {
+  post?: number
+  dom?: number
+  receiver?: number
+  assets?: number
+  image?: number
+  running?: number
+  gate?: number
+}
+
+type UpdatedListener = (tabId: number, change: { status?: string }, tab: { url?: string }) => void
+
+const wait = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)))
 
 interface Live {
   category: FakeCategory
@@ -90,6 +114,10 @@ export class FakePortal {
   readonly reviewed: string[] = []
   readonly solved: { id: string; note?: string }[] = []
   released = 0
+  /** With `timedBrowser`: when the portal took each submit, each student image download, and each page's full load. */
+  readonly posts: { id: string; at: number }[] = []
+  readonly downloads: { url: string; at: number }[] = []
+  readonly loads: { url: string; at: number }[] = []
   url = `${PORTAL}/Teacher/ScriptEvaluation/Index`
   running: Live | null = null
   /** The script the tab shows, if it is on an evaluation page; not always the running one. */
@@ -99,6 +127,10 @@ export class FakePortal {
   private notReady: number
   /** Requests still to answer after a submit before the hiccup starts (the submit's own read of the next script). */
   private hiccupIn = -1
+  /** With `timedBrowser`: the page now in the tab, when its content script started, and when it first answers. */
+  private document = 0
+  private pageOpenedAt = Date.now()
+  private answersFrom = 0
 
   constructor(readonly setup: PortalSetup) {
     this.queues = setup.categories.map((c) => c.entries.map((e) => [...e.scripts]))
@@ -138,6 +170,8 @@ export class FakePortal {
   /** The tab loads `url` (the driver's `navigate`/`grade` open an entry this way). */
   goTo(url: string) {
     this.requests.push(`goto ${url.replace(PORTAL, "")}`)
+    this.document++
+    this.pageOpenedAt = Date.now()
     if (this.setup.loggedOut) return (this.url = `${PORTAL}/Account/Login`)
     if (!/QuestionDisplay/.test(url)) return (this.url = url)
     const params = Object.fromEntries(new URL(url).searchParams)
@@ -184,6 +218,10 @@ export class FakePortal {
       }
       return this.show(this.running, this.evaluationUrl(c, e, "Error! No running script found. Displaying new script."))
     }
+    if (this.setup.loginOnSubmit) {
+      this.shown = null
+      return (this.url = `${PORTAL}/Account/Login`)
+    }
     if (this.setup.unconfirmed?.includes(scriptId)) {
       // The portal re-shows the same script with no confirmation.
       return (this.url = this.evaluationUrl(c, e))
@@ -198,6 +236,83 @@ export class FakePortal {
     this.opened.push(next!.id)
     if (this.setup.hiccupAfterSubmit) this.hiccupIn = 2
     return this.show(this.running, this.evaluationUrl(c, e, "SuccessFully Update"))
+  }
+
+  /**
+   * A `browser` whose Udvash tab takes time like the live one (`setup.timing`), for timing the real
+   * `lib/portal.ts` waits: the content script's Submit waits out the gate (and, when early, checks the
+   * running script itself), answers, and submits natively 50 ms later; the tab starts loading, the old
+   * page answers until the portal's answer replaces it, the new page answers once its content script
+   * has started, and the tab is "complete" after the page's other assets.
+   */
+  timedBrowser() {
+    const updated = new Set<UpdatedListener>()
+    const fire = (status: string) => updated.forEach((listener) => listener(1, { status }, { url: this.url }))
+    return {
+      tabs: {
+        query: async () => [{ id: 1, url: this.url, title: "Udvash Teacher Panel" }],
+        get: async () => ({ id: 1, url: this.url }),
+        onUpdated: { addListener: (listener: UpdatedListener) => void updated.add(listener), removeListener: (listener: UpdatedListener) => void updated.delete(listener) },
+        sendMessage: async (_tabId: number, request: Request) => {
+          if (Date.now() < this.answersFrom) throw new Error("Could not establish connection. Receiving end does not exist.")
+          try {
+            if (request.type === "running") await wait(this.setup.timing?.running)
+            return { ok: true, value: request.type === "submit" ? await this.timedSubmit(request, fire) : this.handle(request) }
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) }
+          }
+        },
+      },
+      scripting: { executeScript: async () => [] },
+    }
+  }
+
+  private async timedSubmit(request: Extract<Request, { type: "submit" }>, fire: (status: string) => void) {
+    const timing = this.setup.timing ?? {}
+    this.requests.push("submit")
+    const page = this.document
+    await wait(this.pageOpenedAt + (timing.gate ?? 0) - Date.now())
+    if (request.early) {
+      await wait(timing.running)
+      if (this.setup.partialRunning || this.running?.script.id !== request.scriptId) throw new Error(`The account no longer runs script ${request.scriptId}; nothing was sent.`)
+    }
+    if (page !== this.document || this.shown?.script.id !== request.scriptId) throw new Error("The page changed while waiting for its Submit button.")
+    this.posts.push({ id: request.scriptId, at: Date.now() })
+    void this.timedNavigation(request, fire)
+    return null
+  }
+
+  private async timedNavigation({ scriptId, marks, pages }: Extract<Request, { type: "submit" }>, fire: (status: string) => void) {
+    const timing = this.setup.timing ?? {}
+    await wait(50)
+    fire("loading")
+    await wait(timing.post)
+    try {
+      this.submit(scriptId, marks, pages.length)
+    } catch {
+      return
+    }
+    const page = ++this.document
+    this.answersFrom = this.pageOpenedAt = Date.now() + (timing.dom ?? 0) + (timing.receiver ?? 0)
+    await wait((timing.dom ?? 0) + (timing.assets ?? 0))
+    if (page !== this.document) return
+    this.loads.push({ url: this.url, at: Date.now() })
+    fire("complete")
+  }
+
+  /** The teacher opens, in the same tab, a script of entry "c/e" that is not running (it only looks open). */
+  switchTab(c: number, e: number) {
+    const script = this.queues[c]![e]!.find((s) => s.id !== this.running?.script.id)!
+    this.document++
+    this.pageOpenedAt = Date.now()
+    this.show(this.live(c, e, script), this.evaluationUrl(c, e))
+  }
+
+  /** A student image download from the S3 bucket. */
+  async download(url: string) {
+    this.downloads.push({ url, at: Date.now() })
+    await wait(this.setup.timing?.image)
+    return { bytes: new Uint8Array([255, 216]), mimeType: "image/jpeg" }
   }
 
   /** Exit: the script goes back to its queue (first when the portal hands skipped scripts back). */
@@ -248,7 +363,9 @@ export class FakePortal {
     }
     const onLogin = /\/Account\/Login/.test(this.url)
     const reply = (value: unknown) => value as Replies[T]
-    switch (request.type) {
+    // A generic `request` does not narrow in the switch; the plain union does.
+    const message = request as Request
+    switch (message.type) {
       case "page":
         return reply({ kind: onLogin ? "login" : /QuestionDisplay/.test(this.url) ? "evaluation" : "other", url: this.url })
       case "categories":
@@ -267,7 +384,7 @@ export class FakePortal {
             .map(({ i: _i, ...c }) => c),
         )
       case "entries": {
-        const c = Number(new URL(request.href, PORTAL).searchParams.get("examId")) - 132000
+        const c = Number(new URL(message.href, PORTAL).searchParams.get("examId")) - 132000
         return reply(
           this.setup.categories[c]!.entries
             .map((e, j): Entry => ({
@@ -298,10 +415,10 @@ export class FakePortal {
         if (!this.shown || !/QuestionDisplay/.test(this.url)) throw new Error("No evaluation is open in the tab.")
         return reply(this.evaluation())
       case "submit":
-        this.submit(request.scriptId, request.marks, request.pages.length)
+        this.submit(message.scriptId, message.marks, message.pages.length)
         return reply(null)
       case "exit":
-        if (!this.running || this.running.script.id !== request.scriptId) throw new Error(`The tab shows no running script ${request.scriptId}.`)
+        if (!this.running || this.running.script.id !== message.scriptId) throw new Error(`The tab shows no running script ${message.scriptId}.`)
         this.exit()
         return reply(null)
       case "viewport":

@@ -1,4 +1,4 @@
-import type { Rect, Replies, Reply, Request } from "./messages"
+import type { Evaluation, Rect, Replies, Reply, Request } from "./messages"
 
 export const PORTAL = "https://teacher.udvash-unmesh.com"
 
@@ -63,6 +63,53 @@ export function whileNavigating(tabId: number, start: () => Promise<unknown>, ti
     }
     browser.tabs.onUpdated.addListener(listener)
     start().catch((error: unknown) => done(error instanceof Error ? error : new Error(String(error))))
+  })
+}
+
+/** How often `whileNavigatingEarly` asks the tab whether the next page answers yet. */
+const EARLY_POLL_MS = 100
+
+/**
+ * `whileNavigating` for the early portal scrape: also ends as soon as the new page's content script
+ * answers (about DOMContentLoaded; its images and styles may still be loading) with an evaluation of
+ * the same question, with its student images, whose script is not `from.id`. The old page keeps answering with `from.id` until
+ * the portal's answer replaces it, so an answer with another id comes from the new page. Anything else
+ * (the same script again, another question, a login page) is not taken early: it waits for the full
+ * load, as `whileNavigating` does. Gives the portal's `redirectMsg` (read from the same page as the
+ * script, in one message) and the script, or null if it waited.
+ */
+export function whileNavigatingEarly(tabId: number, from: { id: string; key: string }, start: () => Promise<unknown>, timeoutMs = 60_000) {
+  return new Promise<{ said: string; next: Evaluation | null }>((resolve, reject) => {
+    let loading = false
+    let finished = false
+    const done = (error?: Error, said = "", next: Evaluation | null = null) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      browser.tabs.onUpdated.removeListener(listener)
+      if (error) reject(error)
+      else resolve({ said, next })
+    }
+    const timer = setTimeout(() => done(new Error(`The portal did not answer within ${timeoutMs / 1000}s.`)), timeoutMs)
+    const listener = (id: number, change: { status?: string }, tab: { url?: string }) => {
+      if (id !== tabId) return
+      if (change.status === "loading") loading = true
+      else if (change.status === "complete" && loading) done(undefined, tab.url ? (new URL(tab.url).searchParams.get("redirectMsg") ?? "") : "")
+    }
+    const poll = async () => {
+      while (!finished) {
+        await new Promise((r) => setTimeout(r, EARLY_POLL_MS))
+        if (finished) return
+        // Not answering, or not an evaluation page, is expected while the next page loads.
+        const shown = await ask(tabId, { type: "read-evaluation", includeReference: false }).catch(() => null)
+        if (shown?.id && shown.id !== from.id && shown.key === from.key && shown.imageUrls.length) return done(undefined, shown.redirectMsg ?? "", shown)
+      }
+    }
+    browser.tabs.onUpdated.addListener(listener)
+    start().then(
+      () => void poll(),
+      (error: unknown) => done(error instanceof Error ? error : new Error(String(error))),
+    )
   })
 }
 

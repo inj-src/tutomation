@@ -59,7 +59,8 @@ vi.mock("../lib/solve", () => ({
     usage: null,
   }),
 }))
-vi.mock("../lib/settings", () => ({ yoloMode: async () => fake().setup.yolo === true }))
+// The early portal scrape stays off: the fake tab here navigates at once, so it would change nothing.
+vi.mock("../lib/settings", () => ({ yoloMode: async () => fake().setup.yolo === true, earlyPortalScrape: async () => false }))
 vi.mock("../lib/approval", () => ({ requestApproval: async (approval: { scriptId: string }) => track(fake().review(approval.scriptId)) }))
 vi.mock("../lib/log", () => {
   const log: unknown[] = []

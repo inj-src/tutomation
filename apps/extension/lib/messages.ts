@@ -118,8 +118,12 @@ export type Request =
   | { type: "scroll-to"; y: number }
   | { type: "show-approval"; approval: Approval }
   | { type: "close-approval" }
-  /** Fills the open script's marks and annotated pages and submits it ("Submit & Next"). The tab then navigates. */
-  | { type: "submit"; scriptId: string; marks: number; pages: SubmitPage[] }
+  /**
+   * Fills the open script's marks and annotated pages and submits it ("Submit & Next"). The tab then navigates.
+   * `early` (the early portal scrape): the page may have been read before it finished loading, so the submit
+   * also waits out the 5-second floor and checks the account's running script itself, just before sending.
+   */
+  | { type: "submit"; scriptId: string; marks: number; pages: SubmitPage[]; early?: true }
   /** Presses the page's own Exit button for the open script. The tab then navigates. */
   | { type: "exit"; scriptId: string }
 

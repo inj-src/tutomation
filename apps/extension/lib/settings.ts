@@ -26,6 +26,18 @@ export function watchYoloMode(listener: (on: boolean) => void) {
   return () => browser.storage.onChanged.removeListener(onChanged)
 }
 
+const EARLY_SCRAPE = "early-portal-scrape"
+
+/**
+ * Early portal scrape (off unless set): after Submit & Next, the next script is read as soon as its
+ * page answers, not when every image and style of the page has loaded. Still under trial, so it has
+ * no control in the side panel: turn it on from the side panel's DevTools console with
+ * `chrome.storage.local.set({ "early-portal-scrape": true })`.
+ */
+export async function earlyPortalScrape() {
+  return (await browser.storage.local.get(EARLY_SCRAPE))[EARLY_SCRAPE] === true
+}
+
 /** The GPT models the solver can run on (the ChatGPT plan's Codex models), newest first. */
 export const SOLVER_MODELS = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna"] as const
 export const SOLVER_EFFORTS = ["low", "medium", "high", "xhigh"] as const satisfies readonly SolverEffort[]

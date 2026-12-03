@@ -7,6 +7,7 @@ import type { ShadowRootContentScriptUi } from "wxt/utils/content-script-ui/shad
 import { ApprovalDialog } from "@/components/ApprovalDialog"
 import {
   entryKey,
+  sameScript,
   type Approval,
   type Category,
   type DecisionMessage,
@@ -34,6 +35,8 @@ export default defineContentScript({
   // The approval dialog's styles go into its shadow root, not the portal page.
   cssInjectionMode: "ui",
   main(ctx) {
+    // When this page's script started: the floor of an early submit's wait counts from here.
+    openedAt = performance.now()
     browser.runtime.onMessage.addListener((message: Request, _sender, respond) => {
       handle(message, ctx).then(
         (value) => respond({ ok: true, value } satisfies Reply<typeof message.type>),
@@ -78,7 +81,7 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
       renderApproval(null, false)
       return null
     case "submit":
-      await submitScript(message.scriptId, message.marks, message.pages)
+      await submitScript(message.scriptId, message.marks, message.pages, message.early === true)
       return null
     case "exit":
       exitScript(message.scriptId)
@@ -261,7 +264,11 @@ function openForm(scriptId: string) {
  * its own editor. The form is submitted a moment after this answers, so the
  * side panel gets the reply before the tab navigates away.
  */
-async function submitScript(scriptId: string, marks: number, pages: SubmitPage[]) {
+let openedAt = 0
+/** The portal's own Submit gate is EvaluationTime seconds; an early submit never goes before 5 seconds. */
+const MIN_GATE_MS = 5_000
+
+async function submitScript(scriptId: string, marks: number, pages: SubmitPage[], early: boolean) {
   const form = openForm(scriptId)
   const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | null
   const max = Number(field("MarksPerQuestion")?.value)
@@ -281,6 +288,21 @@ async function submitScript(scriptId: string, marks: number, pages: SubmitPage[]
   if (button?.disabled) throw new Error("The page's Submit button is still disabled.")
   // The wait can take seconds: the tab must still hold this script.
   if (openForm(scriptId) !== form) throw new Error("The page changed while waiting for its Submit button.")
+  if (early) {
+    // The page was read as soon as it answered, maybe before its own scripts started the countdown: keep the
+    // gate's floor from when this script started, and wait for the button again in case the countdown began late.
+    const gate = Math.max(MIN_GATE_MS, (Number(field("EvaluationTime")?.value) || 0) * 1_000)
+    const wait = openedAt + gate - performance.now()
+    if (wait > 0) await sleep(wait)
+    for (let i = 0; button?.disabled && i < 20; i++) await sleep(500)
+    if (button?.disabled) throw new Error("The page's Submit button is still disabled.")
+    // Just before sending, the account must still run exactly this script: its question and student, both named.
+    const [shown, live] = [await readEvaluation(false), await running()]
+    if (shown.id !== scriptId || !shown.studentId || !live?.studentId || live.flow !== shown.flow || !sameScript(live, shown)) {
+      throw new Error(`The account no longer runs script ${scriptId} (or the running check did not name its student); nothing was sent.`)
+    }
+    if (openForm(scriptId) !== form) throw new Error("The page changed while checking the running script.")
+  }
 
   pages.forEach((page, i) => (inputs[i]!.value = page.dataUrl))
   // Only a one-page form has a single, unambiguous size field to correct (a turned page swaps them).

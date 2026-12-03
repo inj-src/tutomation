@@ -2,14 +2,14 @@ import { defineCommand } from "just-bash/browser"
 import { REJECTIONS } from "@repo/annotate"
 
 import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
-import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating } from "./portal"
+import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating, whileNavigatingEarly } from "./portal"
 import { activity } from "./activity"
 import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
 import { requestApproval } from "./approval"
 import { appendLog, readLog } from "./log"
 import { solveThroughFailures } from "./solve-retry"
-import { yoloMode } from "./settings"
+import { earlyPortalScrape, yoloMode } from "./settings"
 import { keepFailedRun, keepRun } from "./runs"
 import { solveScript, toBase64, type SolveMetrics, type SolveOutput } from "./solve"
 import { tagMathTex } from "./math-tex"
@@ -912,15 +912,23 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
   }
 
   const pages = payload.pages.map(({ bytes, url }) => ({ dataUrl: dataUrl(bytes, "image/jpeg"), url, ...jpegSize(bytes) }))
-  let url: string
+  let said: string
+  // The early portal scrape: the next script, read before its page finished loading (null: it waited).
+  let early: Evaluation | null = null
   try {
-    // Once the page accepted the marks the form is on its way: from then on it counts as sent.
-    url = await whileNavigating(tab.id, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages }).then(() => void state.sent.add(evaluation.id)))
+    if (await earlyPortalScrape()) {
+      // Counted as sent before asking: a reply lost to the page leaving still never lets it be sent again.
+      state.sent.add(evaluation.id)
+      ;({ said, next: early } = await whileNavigatingEarly(tab.id, evaluation, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages, early: true })))
+    } else {
+      // Once the page accepted the marks the form is on its way: from then on it counts as sent.
+      const url = await whileNavigating(tab.id, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages }).then(() => void state.sent.add(evaluation.id)))
+      said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
+    }
   } catch (error) {
     const why = `submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`
     return auto ? { submitted: false, result: await carryOn(open, why) } : stop(why)
   }
-  const said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
   if (!/success/i.test(said)) {
     if (auto) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
     // The portal may have put a different script in the tab (seen: "No running script found. Displaying new script.").
@@ -937,8 +945,8 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
 
   state.submitted++
   const lines = [`SUBMITTED script ${evaluation.id}: ${marks}/${max}${auto ? " (yolo mode, no review)" : ""}. The portal confirmed it. Submitted this session: ${state.submitted}.`]
-  const now = await ask(tab.id, { type: "page" })
-  const next = now.kind === "evaluation" ? await ask(tab.id, { type: "read-evaluation", includeReference: false }) : null
+  const now = early ? null : await ask(tab.id, { type: "page" })
+  const next = early ?? (now?.kind === "evaluation" ? await ask(tab.id, { type: "read-evaluation", includeReference: false }) : null)
   if (!next || next.id === evaluation.id) {
     state.open = null
     const running = await ask(tab.id, { type: "running" })

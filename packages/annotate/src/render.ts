@@ -351,7 +351,10 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     const x = p.textBox.x1 + textPad(ks)
     const textWidth = ctx.measureText(p.lines[0]!).width
     const y = p.textBox.y1 + textPad(ks) + lineHeight(ks) * 0.5 + fontSize(ks) * 0.62
-    p.strokes = scoreLineStrokes(x - fontSize(ks) * 0.1, x + textWidth + fontSize(ks) * 0.25, y, fontSize(ks), seeded(seedOf(p.textBox, 7)), options.scoreLine)
+    // Picked by the page's writing as well as the spot: scores sit in much the same place on every script,
+    // and the line under them should still vary from script to script.
+    const variety = seeded(seedOf(p.textBox, 7 ^ inkIn(ink, { x1: 0, y1: 0, x2: width, y2: height })))
+    p.strokes = scoreLineStrokes(x - fontSize(ks) * 0.1, x + textWidth + fontSize(ks) * 0.25, y, fontSize(ks), variety, options.scoreLine)
     // Half a line of clear paper round a score, so two scores never stack into one another.
     const room = lineHeight(ks) / 2
     taken.push({ x1: p.textBox.x1 - room, y1: p.textBox.y1 - room, x2: p.textBox.x2 + room, y2: p.textBox.y2 + room })

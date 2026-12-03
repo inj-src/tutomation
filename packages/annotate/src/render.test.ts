@@ -144,6 +144,18 @@ describe("tick", () => {
 })
 
 describe("score underline", () => {
+  it("varies from script to script, though the score sits in the same spot", () => {
+    const shapes = new Set<number>()
+    for (let i = 0; i < 12; i++) {
+      // The same page but for a little writing that differs, as two scripts do.
+      const data = new Uint8ClampedArray(400 * 300 * 4).fill(255)
+      for (let y = 200; y < 210; y++) for (let x = 100; x < 120 + i * 9; x++) if (x % 5 < 2) data.fill(0, (y * 400 + x) * 4, (y * 400 + x) * 4 + 3)
+      const [p] = placeMarks(mockCtx(400, 300), inkMap({ width: 400, height: 300, data }), [{ kind: "score", box: { x1: 10, y1: 10, x2: 60, y2: 40 }, text: "1" }], { snap: false })
+      shapes.add(p!.strokes!.length * 1000 + Math.round(bounds(p!.strokes!).y2 - bounds(p!.strokes!).y1))
+    }
+    expect(shapes.size).toBeGreaterThan(1)
+  })
+
   it("sits under the number, about as wide as it, and rises to the right", () => {
     const w = 800
     const h = 600

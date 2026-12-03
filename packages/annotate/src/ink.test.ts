@@ -51,6 +51,19 @@ describe("text placement", () => {
     expect(overlapArea(second, [first])).toBe(0)
   })
 
+  it("puts a score beside the first line when that paper is clear, however close the lines above and below", () => {
+    // The question number just above, the first line indented, the next line starting at the left edge; blank paper under it all.
+    const ink = page(800, 400, [
+      { x1: 20, y1: 12, x2: 60, y2: 30 },
+      { x1: 80, y1: 40, x2: 500, y2: 80 },
+      { x1: 30, y1: 100, x2: 480, y2: 125 },
+      { x1: 30, y1: 140, x2: 300, y2: 180 },
+    ])
+    const box = scoreSpot(ink, { x1: 64, y1: 39, x2: 512, y2: 197 }, { w: 43, h: 57 }, [], 6, [], 15)
+    expect(box.y1).toBeLessThan(80)
+    expect(inkIn(ink, box)).toBe(0)
+  })
+
   it("puts a score under its part rather than in a tight gap above it", () => {
     // Part (b) starts at the left edge, right under the previous part's writing;
     // its lower lines are indented and there is blank paper under it.

@@ -635,13 +635,18 @@ export function nextLineSpot(ink: InkMap, target: Rect, size: { w: number; h: nu
 
 /** Ink just around a text box counts this much per pixel: a number squeezed between lines looks cramped. */
 const CROWD_COST = 2
+/** Writing under a score, per pixel: a number may sit over a little of it. */
+const SCORE_INK_COST = INK_COST / 4
 
 /**
  * Finds a spot for a part's score where it plainly belongs to that part:
  * beside the part's first line on the left, else in the free space just under
  * its last line, else beside a lower line. Above the part is the last resort,
- * since a number there reads as the previous part's. Clear paper around the
- * number counts as well as under it, so open space wins over a tight gap.
+ * since a number there reads as the previous part's. A number may sit over a
+ * little writing, as a teacher's does, so writing under it costs less than under
+ * a comment. Under or above the part, clear paper around the number counts as
+ * well, so open space wins over a tight gap between lines; beside the part's
+ * first line, the writing above and below it does not matter.
  * A spot level with another graded part (`others`) would read as that part's
  * score, so it costs as much as writing over half the number.
  */
@@ -677,11 +682,11 @@ export function scoreSpot(
   for (const x of [part.x1, ...left]) push(x, part.y1 - gap - size.h, 90, true)
   if (!options.length) return clip({ x1: pad, y1: part.y1, x2: pad + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
   const cost = ({ box: c, bias, inLine }: (typeof options)[number]) => {
-    const reach = inLine ? size.w * 2 : Math.max(gap / 2, part.x1 - c.x2 - gap / 2)
-    const around = clip({ x1: c.x1 - gap / 2, y1: c.y1 - size.h / 2, x2: c.x2 + reach, y2: c.y2 + size.h / 2 }, ink.width, ink.height)
+    const around = clip({ x1: c.x1 - gap / 2, y1: c.y1 - size.h / 2, x2: c.x2 + size.w * 2, y2: c.y2 + size.h / 2 }, ink.width, ink.height)
+    const crowd = inLine ? (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST : 0
     const cy = (c.y1 + c.y2) / 2
     const misleading = others.some((o) => cy >= o.y1 && cy <= o.y2) ? size.w * size.h * INK_COST * 0.5 : 0
-    return inkIn(ink, c) * INK_COST + offIn(ink, c) * OFF_COST + (inkIn(ink, around) - inkIn(ink, c)) * CROWD_COST + overlapArea(c, taken) * TAKEN_COST + misleading + bias
+    return inkIn(ink, c) * SCORE_INK_COST + offIn(ink, c) * OFF_COST + crowd + overlapArea(c, taken) * TAKEN_COST + misleading + bias
   }
   return options.reduce((best, o) => (cost(o) < cost(best) ? o : best)).box
 }

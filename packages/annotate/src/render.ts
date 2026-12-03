@@ -1,4 +1,4 @@
-import { baselines, blankSpot, inkIn, nextLineSpot, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap, type Path } from "./ink"
+import { baselines, blankSpot, inkIn, lowestWriting, nextLineSpot, offIn, overlapArea, paperNear, scoreSpot, snapToInk, type InkMap, type Path } from "./ink"
 import { bounds, crossStrokes, ink, ovalStroke, scoreLineStrokes, seeded, seedOf, strikeStroke, tickStrokes, underlineStroke, type OvalStyle, type PenPoint, type ScoreLine, type Stroke } from "./pen"
 import { drawText, layoutText, plainLines, type TextLayout } from "./comment-text"
 import { toPx, type Ctx2D, type Mark, type Rect } from "./types"
@@ -347,6 +347,20 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
     taken.push({ x1: p.textBox.x1 - room, y1: p.textBox.y1 - room, x2: p.textBox.x2 + room, y2: p.textBox.y2 + room })
   }
   ctx.font = fontFor(k)
+  // Under the lowest writing across the comment's columns, placed as the added space below the page
+  // would place it, and slid down past red marks: null when no clean spot fits before the page ends.
+  const footSpot = (p: PlacedMark, size: { w: number; h: number }): Rect | null => {
+    const edge = Math.round(width * 0.03)
+    const want = p.mark.next ? p.box.x1 : (p.box.x1 + p.box.x2) / 2 - size.w / 2
+    const x = Math.round(Math.max(edge, Math.min(width - edge - size.w, want)))
+    const step = Math.max(4, Math.round(size.h / 4))
+    for (let y = lowestWriting(ink, x, x + size.w, p.box.y2) + gap; y + size.h <= height - edge; y += step) {
+      const box = { x1: x, y1: Math.round(y), x2: x + size.w, y2: Math.round(y) + size.h }
+      // Clean paper only: text here should not need an outline, as on the white space it replaces.
+      if (overlapArea(box, taken) === 0 && coverage(ink, box) <= OUTLINED) return box
+    }
+    return null
+  }
   // A comment goes to blank paper next to its target, wrapped to whichever width fits best.
   const extended: PlacedMark[] = []
   for (const p of placed.filter((p) => p.mark.kind === "comment")) {
@@ -367,10 +381,16 @@ export function placeMarks(ctx: Ctx2D, ink: InkMap, marks: readonly Mark[], opti
       }
     }
     ctx.font = fontFor(k)
-    // No clean paper: on writing, on another mark, or off the page. It goes below the page instead.
+    // No clean paper near its writing: the page's own blank paper under the last writing comes first,
+    // where the added white space would have put it, else it goes below the page.
     if (overlapArea(best!.box, taken) > 0 || coverage(ink, best!.box) > CROWDED) {
-      extended.push(p)
-      continue
+      const layout = layoutText(ctx, text, fontSize(k), width * 0.94, width * 0.9)
+      const foot = footSpot(p, { w: layout.width + textPad(k) * 2, h: layout.height + textPad(k) * 2 })
+      if (!foot) {
+        extended.push(p)
+        continue
+      }
+      best = { layout, scale: 1, box: foot, cost: 0 }
     }
     p.layout = best!.layout
     p.lines = plainLines(best!.layout)

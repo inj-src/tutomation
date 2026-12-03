@@ -186,6 +186,26 @@ describe("comment on a crowded page", () => {
     expect(extensionOf(placed, 240)).toBeGreaterThan(0)
   })
 
+  it("uses the page's own blank paper under the last writing before adding any below it", () => {
+    // Four lines of writing down to a third of the page, a printed frame line near the foot, blank paper between.
+    const w = 600
+    const h = 800
+    const data = new Uint8ClampedArray(w * h * 4).fill(255)
+    const dark = (x1: number, y1: number, x2: number, y2: number) => {
+      for (let y = y1; y < y2; y++) for (let x = x1; x < x2; x++) if (x % 8 < 2) data.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 3)
+    }
+    for (const [y1, y2] of [[20, 50], [70, 110], [130, 170], [190, 300]] as const) dark(60, y1, 360, y2)
+    for (let y = 770; y < 773; y++) for (let x = 10; x < 590; x++) data.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 3)
+    const ink = inkMap({ width: w, height: h, data })
+    const wide = { kind: "comment" as const, text: "$(x-5)^2+y^2=256+(x+5)^2+y^2-32\\sqrt{(x+5)^2+y^2}$", box: { x1: 10, y1: 8.75, x2: 60, y2: 13.75 } }
+    const [p] = placeMarks(mockCtx(w, h), ink, [wide], { snap: false })
+    expect(p!.extended).toBeUndefined()
+    expect(p!.textBox!.y1).toBeGreaterThanOrEqual(300)
+    expect(p!.textBox!.y2).toBeLessThanOrEqual(770)
+    expect(inkIn(ink, p!.textBox!)).toBe(0)
+    expect(extensionOf([p!], h)).toBe(0)
+  })
+
   it("leaves text on blank paper as it is", () => {
     const blank = inkMap({ width: 600, height: 240, data: new Uint8ClampedArray(600 * 240 * 4).fill(255) })
     const [p] = placeMarks(mockCtx(600, 240), blank, [comment], { snap: false })

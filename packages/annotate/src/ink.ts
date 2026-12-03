@@ -550,6 +550,31 @@ function writingBetween(ink: InkMap, x1: number, x2: number, y1: number, y2: num
 }
 
 /**
+ * The bottom of the lowest line of writing between columns `x1` and `x2`, at or below `from`; `from`
+ * when there is none. Rows with a little ink a few rows apart are one line (a thin pen leaves gaps);
+ * a band only a few rows tall (a printed frame, a ruled line) is not writing.
+ */
+export function lowestWriting(ink: InkMap, x1: number, x2: number, from: number) {
+  const enough = Math.max(3, (x2 - x1) * 0.004)
+  const tall = Math.max(6, Math.round(ink.height * 0.012))
+  const join = Math.max(3, Math.round(ink.height * 0.015))
+  let lowest = from
+  let start = -1
+  let last = -1
+  for (let y = Math.max(0, Math.round(from)); y <= ink.height; y++) {
+    const inked = y < ink.height && inkIn(ink, { x1, y1: y, x2, y2: y + 1 }) >= enough
+    if (inked) {
+      if (start < 0) start = y
+      last = y
+    } else if (start >= 0 && (y - last > join || y === ink.height)) {
+      if (last + 1 - start >= tall) lowest = last + 1
+      start = -1
+    }
+  }
+  return lowest
+}
+
+/**
  * Finds blank paper for the next line of working: below `target` (the
  * student's last line), starting from its left edge, the way a teacher writes
  * the missing step under where the student stopped. Nearer the line and

@@ -37,6 +37,15 @@ describe("trace", () => {
     expect(trace.steps[1]!.output).toBe("ok")
   })
 
+  it("keeps a reply's headers, the plan's usage headers among them, but never its cookies", async () => {
+    const recorder = createTraceRecorder()
+    const headers = { "x-codex-primary-used-percent": "42", "x-ratelimit-remaining-tokens": "900", "set-cookie": "session=secret", "content-type": "text/event-stream" }
+    const fetch = recorder.fetch(async () => new Response('data: {"type":"response.completed","response":{"id":"r4"}}\n', { headers }))
+    await (await fetch("https://example.test/responses", { method: "POST", body: "{}" })).text()
+    const [exchange] = (await recorder.finish()).exchanges
+    expect(exchange!.headers).toEqual({ "x-codex-primary-used-percent": "42", "x-ratelimit-remaining-tokens": "900", "content-type": "text/event-stream" })
+  })
+
   it("records a byte request body, and a reply the agent cut off midway, as libfx does", async () => {
     const recorder = createTraceRecorder()
     const events = [

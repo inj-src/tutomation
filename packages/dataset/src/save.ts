@@ -159,7 +159,7 @@ export async function saveAttempt({ db, imagesDir }: Dataset, capture: AttemptCa
     const shown = [...annotated.map((sha, idx) => ({ kind: "annotated", idx, sha256: sha })), ...sent.map((sha, idx) => ({ kind: "sent", idx, sha256: sha }))]
     if (shown.length) await tx.insert(attemptImages).values(shown.map((s) => ({ attemptId: row.id, ...s })))
     if (trace?.exchanges.length)
-      await tx.insert(exchanges).values(trace.exchanges.map((e) => ({ attemptId: row.id, seq: e.seq, atMs: e.atMs, ms: e.ms, status: e.status, url: e.url, request: e.request ?? {}, response: e.response })))
+      await tx.insert(exchanges).values(trace.exchanges.map((e) => ({ attemptId: row.id, seq: e.seq, atMs: e.atMs, ms: e.ms, status: e.status, url: e.url, request: e.request ?? {}, response: e.response, headers: e.headers ?? null })))
     if (trace?.steps.length)
       await tx
         .insert(steps)

@@ -5,6 +5,7 @@ import { createFxAgent } from "libfx/browser"
 import { activity } from "./activity"
 import type { Flow } from "./messages"
 import { freshCredentials, saveCredentials } from "./chatgpt-auth"
+import { memoizeStartupFetches, newStartupMemo } from "./fetch-memo"
 import { failFastFetch, MODEL_REPLY_MS, ModelLimitError, NO_REPLY, serverRefusal } from "./model-limits"
 import { solverModel } from "./settings"
 
@@ -19,6 +20,8 @@ function cliproxyKey() {
 const MAX_PAGES = 7
 
 const limitedFetch = failFastFetch()
+/** The Codex version and model list, kept across solves (lib/fetch-memo.ts). */
+const startupMemo = newStartupMemo()
 
 /**
  * The browser's OffscreenCanvas as the solver's canvas platform. In a page, Chromium runs
@@ -144,7 +147,8 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   const toolsOpen = new Map<string, { name: string; page: number | null; at: number }>()
   const recorder = createTraceRecorder(started)
   // Recorded innermost, so the trace holds each request exactly as sent, cache key included.
-  const cached = withPromptCacheKey(recorder.fetch(limitedFetch), await questionCacheKey(solverModelName(model), input.reference.bytes))
+  // The two startup lookups come from memory after the first solve (outside the recorder: a kept answer was never sent).
+  const cached = memoizeStartupFetches(withPromptCacheKey(recorder.fetch(limitedFetch), await questionCacheKey(solverModelName(model), input.reference.bytes)), startupMemo)
   const agent = createFxAgent({
     name: "solver",
     ...solverProvider(model, { codex: { credentials: freshCredentials, onCredentials: saveCredentials }, cliproxyKey }),

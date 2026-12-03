@@ -25,6 +25,8 @@ export interface TraceExchange {
   request: unknown
   /** The completed response object when the stream had one, else the stream's text. */
   response: unknown
+  /** The reply's headers (the plan's usage and rate-limit headers among them), cookies left out. */
+  headers?: Record<string, string>
 }
 
 export interface TraceStep {
@@ -111,6 +113,18 @@ export function parseReply(text: string): unknown {
   }
 }
 
+/** Headers that carry a session or a secret are never kept. */
+const SECRET_HEADER = /^(set-cookie|cookie|authorization|proxy-authorization)$/i
+
+/** A reply's headers as a plain object, without the secret ones. */
+export function headersOf(headers: Headers) {
+  const kept: Record<string, string> = {}
+  headers.forEach((value, name) => {
+    if (!SECRET_HEADER.test(name)) kept[name] = value
+  })
+  return kept
+}
+
 export function createTraceRecorder(started = Date.now()) {
   const exchanges: TraceExchange[] = []
   const steps: TraceStep[] = []
@@ -163,6 +177,7 @@ export function createTraceRecorder(started = Date.now()) {
           throw error
         })
         exchange.status = response.status
+        exchange.headers = headersOf(response.headers)
         if (!response.body) {
           exchange.ms = Date.now() - started - exchange.atMs
           return response

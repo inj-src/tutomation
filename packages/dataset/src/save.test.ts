@@ -57,7 +57,7 @@ describe.skipIf(!up)("saveAttempt", () => {
       annotated: [{ mime: "image/jpeg", bytes: bytes(3) }],
     },
     trace: {
-      exchanges: [{ seq: 0, atMs: 0, ms: 100, status: 200, url: "u", request: { input: ["sha256:x"] }, response: { id: "r" } }],
+      exchanges: [{ seq: 0, atMs: 0, ms: 100, status: 200, url: "u", request: { input: ["sha256:x"] }, response: { id: "r" }, headers: { "x-codex-primary-used-percent": "42" } }],
       steps: [{ seq: 0, kind: "tool", name: "finish", input: { marks: 1.5 }, output: "done", isError: false, atMs: 90, ms: 1 }],
       images: [{ sha256: "x", mime: "image/png", bytes: bytes(4) }],
     },
@@ -72,6 +72,7 @@ describe.skipIf(!up)("saveAttempt", () => {
     expect(await count("images")).toBe(4)
     expect(await count("attempt_images")).toBe(2)
     expect(await count("exchanges")).toBe(1)
+    expect((await dataset.db.execute(sql`select headers from exchanges`)).rows[0]).toEqual({ headers: { "x-codex-primary-used-percent": "42" } })
     expect(await count("steps")).toBe(1)
     const [question] = (await dataset.db.execute(sql`select set, serial, version from questions`)).rows
     expect(question).toEqual({ set: 1, serial: 10, version: 1 })

@@ -150,6 +150,8 @@ export const exchanges = pgTable(
     request: jsonb("request").notNull(),
     /** The reply: the completed response object when the stream had one, else the raw stream text. */
     response: jsonb("response"),
+    /** The reply's headers, cookies left out: the plan's usage headers are how a script's cost is measured. */
+    headers: jsonb("headers"),
   },
   (t) => [primaryKey({ columns: [t.attemptId, t.seq] })],
 )

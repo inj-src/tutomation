@@ -677,8 +677,11 @@ export function scoreSpot(
   const left = [part.x1 - gap - size.w, pad, pad + 10]
   const step = Math.max(4, Math.round(size.h / 2))
   for (const x of left) push(x, part.y1, 0)
-  for (const dy of [gap, gap + size.h / 2]) for (const x of [part.x1, ...left]) push(x, part.y2 + dy, 10, true)
-  for (let y = part.y1 + step; y <= part.y2 - size.h; y += step) for (const x of left) push(x, y, 15 + (y - part.y1) * 0.3)
+  // Beside the part beats under it: the part's top may be its question number, with its first line of
+  // working lower down. Lower down the side costs a little more, all of it less than going under the part.
+  for (const dy of [gap, gap + size.h / 2]) for (const x of [part.x1, ...left]) push(x, part.y2 + dy, 60, true)
+  const side = Math.max(1, part.y2 - size.h - part.y1)
+  for (let y = part.y1 + step; y <= part.y2 - size.h; y += step) for (const x of left) push(x, y, 15 + (40 * (y - part.y1)) / side)
   for (const x of [part.x1, ...left]) push(x, part.y1 - gap - size.h, 90, true)
   if (!options.length) return clip({ x1: pad, y1: part.y1, x2: pad + size.w, y2: part.y1 + size.h }, ink.width, ink.height)
   const cost = ({ box: c, bias, inLine }: (typeof options)[number]) => {

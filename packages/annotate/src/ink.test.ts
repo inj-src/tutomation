@@ -62,9 +62,13 @@ describe("text placement", () => {
     const box = scoreSpot(ink, { x1: 64, y1: 39, x2: 512, y2: 197 }, { w: 43, h: 57 }, [], 6, [], 15)
     expect(box.y1).toBeLessThan(80)
     expect(inkIn(ink, box)).toBe(0)
+    // The same when the part starts at the question number, as the automatic score's part does.
+    const fromNumber = scoreSpot(ink, { x1: 20, y1: 12, x2: 500, y2: 180 }, { w: 43, h: 57 }, [], 6, [], 15)
+    expect(fromNumber.y1).toBeLessThan(80)
+    expect(inkIn(ink, fromNumber)).toBe(0)
   })
 
-  it("puts a score under its part rather than in a tight gap above it", () => {
+  it("puts a score beside or under its part rather than in a tight gap above it", () => {
     // Part (b) starts at the left edge, right under the previous part's writing;
     // its lower lines are indented and there is blank paper under it.
     const ink = page(400, 400, [
@@ -75,7 +79,8 @@ describe("text placement", () => {
       { x1: 60, y1: 235, x2: 380, y2: 250 },
     ])
     const box = scoreSpot(ink, { x1: 8, y1: 148, x2: 385, y2: 252 }, { w: 30, h: 24 })
-    expect(box.y1).toBeGreaterThan(250)
+    expect(box.y1).toBeGreaterThan(148)
+    expect(inkIn(ink, box)).toBe(0)
   })
 })
 

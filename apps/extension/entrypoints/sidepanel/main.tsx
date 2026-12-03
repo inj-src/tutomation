@@ -94,11 +94,6 @@ function App() {
           )}
         </span>
       </header>
-      {yolo && (
-        <p role="status" className="border-b border-red-900 bg-red-950/60 px-3 py-1 text-xs text-red-300">
-          Yolo mode: confident grades are submitted to the portal without review.
-        </p>
-      )}
       {reviewError && <p className="border-b border-neutral-800 px-3 py-1 text-xs text-red-400">{reviewError}</p>}
       {signedIn === true && <FxTerminal />}
       {signedIn === false && <SignIn onSignedIn={() => setSignedIn(true)} />}

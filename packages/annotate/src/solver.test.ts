@@ -313,6 +313,84 @@ describe("zoom", () => {
   })
 })
 
+describe("compact grading", () => {
+  const pages = [{ width: 400, height: 200 }]
+  const options = { snap: true, previewGrid: false, compactGrade: true }
+  const line = ["u", 12, 23, 31, 38, "$PV=RT$"]
+
+  it("validates before placing marks and keeps a comment at its underline", async () => {
+    const solver = createSolver({ platform: mockPlatform((y) => y === 65 ? 0 : 255).platform, pages, options })
+    await solver.prompt({ reference: "REF", maxMarks: 2.5 })
+    expect(solver.tools.map((tool) => tool.name)).toEqual(["rotate", "zoom", "grade"])
+    const grade = (input: object) => solver.tools.find((tool) => tool.name === "grade")!.execute(input as never)
+    expect(await grade({ m: 1, c: 0.6, a: [["c", 1, 2, 101, 4, "$v$"]] })).toContain("Off the page")
+    expect(await grade({ m: 1, c: 0.6, a: [["c", 1, 2, 3, 4, "$\\frac{1$"]] })).toContain("does not typeset")
+    expect(await grade({ m: 1, c: 0.6, a: [["n", 1, 2, 3, 4, "$x$\n$y$\n$z$"]] })).toContain("Too long")
+    expect(await grade({ m: 1, c: 0.6, a: [line], f: ["other"] })).toContain("listed flags")
+    expect(await grade({ m: 3, c: 0.6, a: [line] })).toContain("between 0 and 2.5")
+    expect(await grade({ m: 1, c: 0.59, a: [line] })).toContain("summary")
+    expect(solver.pages()[0]!.marks).toEqual([])
+    expect(solver.result()).toBeNull()
+
+    const nextLine = ["n", 12, 53, 31, 63, "$PV=RT$\n$V=RT/P$"]
+    expect(await grade({ m: 1, c: 0.6, a: [line, nextLine] })).toBe("Recorded.")
+    expect(solver.result()).toEqual({ marks: 1, confidence: 0.6, summary: "", flags: [] })
+    const box = { x1: 12, y1: 23, x2: 31, y2: 38 }
+    expect(solver.pages()[0]!.marks).toEqual([
+      { kind: "underline", box }, { kind: "comment", box, text: "$PV=RT$" }, expect.objectContaining({ kind: "comment", next: true, text: "$PV=RT$\n$V=RT/P$" }), expect.objectContaining({ kind: "score", text: "1" }),
+    ])
+  })
+
+  it("checks the total against per-point credit with compactSteps", async () => {
+    const solver = createSolver({ platform: mockPlatform(() => 255).platform, pages, options: { ...options, compactSteps: true } })
+    await solver.prompt({ reference: "REF", maxMarks: 2.5 })
+    const tool = solver.tools.find((t) => t.name === "grade")!
+    expect(Object.keys((tool.inputSchema as { properties: object }).properties)).toEqual(["p", "m", "c", "a", "f", "s"])
+    expect(solver.instructions).toContain("one row per point of the sample answer's mark distribution")
+    const grade = (input: object) => tool.execute(input as never)
+    expect(await grade({ p: [], m: 1, c: 0.8, a: [line] })).toContain("one row per point")
+    expect(await grade({ p: [[1.5, 1, "too much"]], m: 1.5, c: 0.8, a: [line] })).toContain("from 0 to the credit available")
+    expect(await grade({ p: [[1, 1, "law right"], [0, 1.5, "wrong sign"]], m: 1.5, c: 0.8, a: [line] })).toContain("must equal the sum")
+    expect(await grade({ p: [[1, 1, "law right"], [0.5, 1.5, "wrong sign"]], m: 1.5, c: 0.8, a: [line] })).toBe("Recorded.")
+  })
+
+  it("keeps next-line comments and the score on the first page of an ordinary answer", async () => {
+    const solver = createSolver({ platform: mockPlatform().platform, pages: [...pages, ...pages], options })
+    const grade = solver.tools.find((tool) => tool.name === "grade")!
+    await solver.prompt({ reference: "REF", maxMarks: 2.5 })
+    expect(grade.execute({ m: 1, c: 0.8, a: [[line]] } as never)).toContain("each script page")
+    const annotations = [
+      [["k", 1, 2, 3, 4]],
+      [["n", 10, 20, 30, 40, "$PV=RT$"]],
+    ]
+    expect(grade.execute({ m: 1, c: 0.8, a: annotations } as never)).toBe("Recorded.")
+    expect(solver.pages().map((page) => page.marks.map((mark) => mark.kind))).toEqual([["correct", "score"], ["comment"]])
+    expect(solver.pages()[1]!.marks[0]).toMatchObject({ next: true, text: "$PV=RT$" })
+  })
+
+  it("preserves blank, rejected and flat-colour grading rules", async () => {
+    const make = async (fill = 255) => {
+      const solver = createSolver({ platform: mockPlatform(fill).platform, pages, options, flow: "saq" })
+      await solver.prompt({ reference: "REF", maxMarks: 2.5 })
+      const grade = solver.tools.find((tool) => tool.name === "grade")!
+      return { solver, record: (a: unknown[], f: string[]) => grade.execute({ m: 0, c: 0.55, a, f, s: "See the annotation." } as never) }
+    }
+    const rejected = await make()
+    expect(rejected.record([["s", 1, 2, 95, 95]], ["wrong-question"])).toContain("word for word")
+    expect(rejected.record([["s", 1, 2, 95, 95], ["m", 1, 2, 95, 95, "Answer according to the question order."]], ["wrong-question"])).toBe("Recorded.")
+    expect(rejected.solver.pages()[0]!.marks.map((mark) => mark.kind)).toEqual(["strike", "comment"])
+    const blank = await make()
+    expect(blank.record([], ["blank"])).toContain("key line")
+    expect(blank.record([["m", 5, 3, 95, 18, "$PV=RT$"]], ["blank"])).toBe("Recorded.")
+    expect(blank.solver.pages()[0]!.marks.map((mark) => mark.kind)).toEqual(["comment", "score"])
+    const flat = await make(0)
+    expect(flat.record([], [])).toBe("Recorded.")
+    expect(flat.solver.result()?.flags).toEqual(["upload-error"])
+    expect(flat.solver.pages()[0]!.marks.map((mark) => mark.kind)).toEqual(["comment", "score"])
+  })
+})
+
+
 describe("firstScaleOf", () => {
   it("enlarges a short-answer scan, but never past FIRST_MAX_PX and never below full size", () => {
     expect(firstScaleOf({ width: 800, height: 398 }, 2)).toBe(2)

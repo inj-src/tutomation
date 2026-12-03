@@ -83,15 +83,51 @@ Only use these when the whole answer is plainly one of them; a weak or partly wr
  * The solver's instructions. Without `zoom` (pages too small for it to show anything new), its step
  * and its batching tip are left out.
  */
-export function solverInstructions({ zoom, questionText }: { zoom: boolean; questionText?: string }) {
-  const base = questionText === undefined ? INSTRUCTIONS : INSTRUCTIONS.replace(IMAGE_INPUTS, TEXT_INPUTS).replace(" (image 1)", " (the question text)")
+export function solverInstructions({ zoom, questionText, compactGrade, compactSteps, singlePage }: {
+  zoom: boolean
+  questionText?: string
+  compactGrade?: boolean
+  compactSteps?: boolean
+  singlePage?: boolean
+}) {
+  let base = INSTRUCTIONS
+  if (questionText !== undefined) base = base.replace(IMAGE_INPUTS, TEXT_INPUTS).replace(" (image 1)", " (the question text)")
+  if (!zoom) base = base.replace(ZOOM_STEP, "").replace(ZOOM_TIP, "")
+  if (compactGrade) {
+    base = base
+      .replace(/\n[34]\. Call `annotate`[^\n]*\n5\. Call `finish`[^\n]*/, "\n4. Once you can read and grade the whole script, call `grade` once with all feedback and the total.")
+      .replace(/- call `annotate` for all pages[^\n]*/, "- call `grade` after all rotations or zooms have returned.")
+      .replace(/# Marks\n[\s\S]*?(?=\n# Marking style)/, `${compactRows(Boolean(singlePage))}\n`)
+      .replace(/- One score for the whole answer:[^\n]*\n/, "")
+      .replace("a score of 00 at the top of the answer, and one comment", "one comment")
+      .replaceAll("`finish`", "`grade`")
+      .replace("with `next: true`", "in an `n` row")
+      .replace("as you call annotate", "as you call grade")
+      .replace(/# finish\n[\s\S]*$/, compactSteps ? compactResultSteps : compactResult)
+  } else if (!zoom) {
+    base = base.replace("\n4. Call `annotate`", "\n3. Call `annotate`").replace("\n5. Call `finish`", "\n4. Call `finish`")
+  }
   const question = questionText === undefined ? "" : `\n# The question and sample answer\n\n${questionText.trim()}\n`
-  if (zoom) return base + question
-  return base.replace(ZOOM_STEP, "")
-    .replace(ZOOM_TIP, "")
-    .replace("\n4. Call \`annotate\`", "\n3. Call \`annotate\`")
-    .replace("\n5. Call \`finish\`", "\n4. Call \`finish\`") + question
+  return base + question
 }
+
+function compactRows(singlePage: boolean) {
+  return `# Annotation rows
+${singlePage ? "a is the page's array of rows." : "a is an array containing one array of rows per page, in page order. Use [] for a page with no feedback or an upload fault."} Each row is [kind,x1,y1,x2,y2] or [kind,x1,y1,x2,y2,"comment"]. Coordinates tightly enclose the relevant writing in grid units. Example ["c",24,30,29,36,"$v^2$"] circles the wrong formula and adds its correction on the same writing.
+- u: underline the wrong line or fragment. Append the short comment when about that same box.
+- c: circle only the wrong word, number or formula. Append its correction.
+- t: small tick to the right of a correct portion. k: one large tick across a fully correct part or answer.
+- s: strike through the whole answer only for a rejection. Use a separate m row for the required fixed comment.
+- m: standalone comment for a different box, with text as the last item. n: same with the next line of working below its box.
+- The score is drawn automatically from m (the total). It is omitted for a rejected answer. Never send a score row.`
+}
+
+const compactResult = `# grade
+Send m (total from 0 to the maximum), c (confidence from 0 to 1), and a (annotation rows). Send f only for applicable flags: blank, unreadable, wrong-question, not-handwritten, irrelevant. Send s, a brief English summary for the teacher, only when c is below 0.6. Missing or unreadable work earns nothing and that alone does not lower confidence. Call grade once and write nothing afterwards.`
+
+const compactResultSteps = `# grade
+First send p, one row per point of the sample answer's mark distribution, in its order: [credit given, credit available, reason]. Give each point the credit the student's own work earns for it. The reason says in under 15 words what earned or lost the credit. Then send m, the sum of the credit given in p, c (confidence from 0 to 1), and a (annotation rows). Send f only for applicable flags: blank, unreadable, wrong-question, not-handwritten, irrelevant. Send s, a brief English summary for the teacher, only when c is below 0.6. Missing or unreadable work earns nothing and that alone does not lower confidence. Call grade once and write nothing afterwards.`
+
 
 const IMAGE_INPUTS = `- The first image is the question and the sample answer with its mark distribution. Grade against it.
 - The next images are the student's script pages, in order (page 1, 2, ...).`

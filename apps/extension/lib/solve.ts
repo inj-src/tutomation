@@ -16,6 +16,13 @@ function cliproxyKey() {
   return key
 }
 
+/**
+ * The solver grades with one `grade` call that gives credit per point of the mark distribution (given, available and a short reason),
+ * then the total as their sum, then the annotation rows. On 60 fresh scans it matched the full annotate-then-finish
+ * format's quality with 45% fewer output tokens and 34% less model time (packages/annotate SolverOptions.compactSteps).
+ */
+const SOLVER_OPTIONS = { ...DEFAULT_SOLVER_OPTIONS, compactGrade: true, compactSteps: true }
+
 /** libfx takes at most 8 images per prompt: the reference plus up to 7 pages. */
 const MAX_PAGES = 7
 
@@ -115,7 +122,7 @@ export interface SolveMetrics {
 export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   if (input.pages.length > MAX_PAGES) throw new Error(`The script has ${input.pages.length} pages; the solver takes at most ${MAX_PAGES}.`)
   const images = await Promise.all(input.pages.map((p) => createImageBitmap(new Blob([p.bytes as BlobPart], { type: p.mimeType }))))
-  // `finish` ends the turn at once: no closing message, one round trip saved.
+  // `grade` ends the turn at once: no closing message, one round trip saved.
   const finished = new AbortController()
   // A model call that never starts answering (the plan's usage limit) ends the solve with the reason.
   const stuck = new AbortController()
@@ -128,12 +135,12 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
   }
   // The teacher's pick in the side panel (default gpt-6.1-terra medium); a change applies from the next script.
   const model = await solverModel()
-  const solver = createSolver({ platform, pages: images, options: DEFAULT_SOLVER_OPTIONS, onFinish: () => finished.abort() })
+  const solver = createSolver({ platform, pages: images, options: SOLVER_OPTIONS, onFinish: () => finished.abort() })
   const started = Date.now()
   const metrics: SolveMetrics = {
     model: solverModelName(model),
     zoomOffered: solver.zoom,
-    firstScale: images.map((image) => firstScaleOf(image, DEFAULT_SOLVER_OPTIONS.firstScale, DEFAULT_SOLVER_OPTIONS.alignTiles)),
+    firstScale: images.map((image) => firstScaleOf(image, SOLVER_OPTIONS.firstScale, SOLVER_OPTIONS.alignTiles)),
     pages: images.map((image, i) => ({ width: image.width, height: image.height, bytes: input.pages[i]!.bytes.length })),
     referenceBytes: input.reference.bytes.length,
     calls: [],
@@ -217,7 +224,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
         }
       }
     } catch (error) {
-      // Ending the turn after `finish` is expected; anything else is a real failure.
+      // Ending the turn after `grade` is expected; anything else is a real failure.
       if (!solver.result()) throw stuckWhy ? new ModelLimitError(stuckWhy, resetAt) : (serverRefusal(await recorder.finish()) ?? error)
     }
     const ended = await turn.result.catch((error: unknown) => ({ stopReason: "error", error: { message: String(error) }, usage: undefined }))
@@ -233,7 +240,7 @@ export async function solveScript(input: SolveInput): Promise<SolveOutput> {
     const annotated = await Promise.all(solver.rendered().map(async ({ canvas }) => fromBase64(await platform.encode(canvas, "jpeg"))))
     metrics.renderMs = Date.now() - rendering
     metrics.totalMs = Date.now() - started
-    // `finish` aborts the turn, so the turn's own usage is often empty: the hooks' per-call usage is the record.
+    // `grade` aborts the turn, so the turn's own usage is often empty: the hooks' per-call usage is the record.
     const usage = ended.usage ?? { inputTokens: metrics.totals.input, cacheReadTokens: metrics.totals.cacheRead, outputTokens: metrics.totals.output, reasoningTokens: metrics.totals.reasoning }
     const trace = await recorder.finish()
     return { result, annotated, pages: solver.pages(), seconds: Math.round((Date.now() - started) / 1000), usage, model: solverModelName(model), metrics, trace }

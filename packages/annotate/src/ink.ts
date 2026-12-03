@@ -398,6 +398,28 @@ export function snapToInk(ink: InkMap, target: Rect, margin: number, options: In
   return { box: union, snapped: true }
 }
 
+/** Bounds of the writing, leaving out the printed SAQ border and instructions to its right. */
+export function answerBounds(ink: InkMap, saq = false): Rect | undefined {
+  const { width, height } = ink
+  let right = width
+  if (saq) {
+    for (let x = Math.floor(width * 0.94); x < width; x++) {
+      if (inkIn(ink, { x1: x, y1: 0, x2: x + 1, y2: height }) < height / 2) continue
+      right = x
+      break
+    }
+  }
+  const page = { x1: 0, y1: 0, x2: right, y2: height }
+  let bounds: Rect | undefined
+  for (const stroke of strokesIn(ink, page).strokes) {
+    if (stroke.count < DEFAULT_INK.minStroke || stroke.x1 === 0 || stroke.y1 === 0 || stroke.x2 === right || stroke.y2 === height) continue
+    bounds = bounds
+      ? { x1: Math.min(bounds.x1, stroke.x1), y1: Math.min(bounds.y1, stroke.y1), x2: Math.max(bounds.x2, stroke.x2), y2: Math.max(bounds.y2, stroke.y2) }
+      : { x1: stroke.x1, y1: stroke.y1, x2: stroke.x2, y2: stroke.y2 }
+  }
+  return bounds
+}
+
 /**
  * The strokes in \`region\`: each run of ink pixels 8-connected to one another
  * (within the region), with its bounds in page pixels and its size. \`id\` maps

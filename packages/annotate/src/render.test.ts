@@ -119,7 +119,7 @@ describe("strike", () => {
 })
 
 describe("tick", () => {
-  it("over two lines, goes at the end of the last line, not the box's right edge", () => {
+  it("over two lines, is drawn over the end of the last line, not at the box's right edge", () => {
     const w = 800
     const h = 400
     const data = new Uint8ClampedArray(w * h * 4).fill(255)
@@ -134,8 +134,10 @@ describe("tick", () => {
     const box = { x1: 4, y1: 22, x2: 96, y2: 50 }
     const placed = placeMarks(mockCtx(w, h), ink, [{ kind: "underline", box }, { kind: "tick", box }], { snap: true })
     const tick = bounds(placed[1]!.strokes!)
-    expect(tick.x1).toBeGreaterThan(370)
-    expect(tick.x1).toBeLessThan(440)
+    // Over the last letters of the line that ends at x 380, not out at the page's right edge.
+    expect(tick.x1).toBeGreaterThan(300)
+    expect(tick.x1).toBeLessThan(380)
+    expect(tick.x2).toBeLessThan(460)
     expect((tick.y1 + tick.y2) / 2).toBeGreaterThan(140)
     expect((tick.y1 + tick.y2) / 2).toBeLessThan(200)
   })

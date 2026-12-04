@@ -2,7 +2,7 @@ import { defineCommand } from "just-bash/browser"
 import { REJECTIONS } from "@repo/annotate"
 
 import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
-import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating, whileNavigatingEarly } from "./portal"
+import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating, whileNavigatingEarly, within } from "./portal"
 import { activity } from "./activity"
 import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
@@ -45,6 +45,16 @@ const state = {
   questionTexts: new Map<string, QuestionText>(),
 }
 
+/** Where a question sits in the lists shown this session: its category number and its id there, as `grade` takes them. */
+function whereIs(key: string) {
+  for (const [index, entries] of state.entries) {
+    const at = entries.findIndex((e) => sameQuestion(key, e.key))
+    const category = state.categories?.[index - 1]
+    if (at >= 0 && category) return { index, id: entryIds(entries)[at]!, category }
+  }
+  return null
+}
+
 /**
  * A question key in the driver's words: the category number, exam and question
  * as `navigate` lists them, so the driver can act on it. Looks in the lists
@@ -53,13 +63,8 @@ const state = {
  */
 async function nameOf(key: string, tabId: number) {
   const find = () => {
-    for (const [index, entries] of state.entries) {
-      const ids = entryIds(entries)
-      const at = entries.findIndex((e) => sameQuestion(key, e.key))
-      const category = state.categories?.[index - 1]
-      if (at >= 0 && category) return `${category.examName}, question ${ids[at]} (\`grade ${index} ${ids[at]}\`)`
-    }
-    return null
+    const at = whereIs(key)
+    return at && `${at.category.examName}, question ${at.id} (\`grade ${at.index} ${at.id}\`)`
   }
   try {
     const known = find()
@@ -506,6 +511,12 @@ async function confirmOpen(open: OpenScript) {
   throw new Error(`Script ${open.evaluation.id} is no longer open: ${now}. Nothing was done. Tell the teacher.`)
 }
 
+/** Whether `state.open` is still what the tab shows and the account runs, as `confirmOpen` checks, without stopping. */
+const isOpen = (open: OpenScript) => confirmOpen(open).then(
+  () => true,
+  () => false,
+)
+
 /** Drops the open script and everything still running or queued for it. */
 function forget() {
   // A batch that let a handed-back script go carries on: only that script's own jobs stop.
@@ -902,14 +913,9 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
   const { evaluation } = open
   const { marks } = payload
   const max = evaluation.marksPerQuestion
-  const stop = (why: string) => ({ submitted: false, result: ok([`STOP: ${why} Tell the teacher in one or two sentences and wait.`]) })
   const tab = { id: open.tabId }
   // The review can take minutes: the script may have been let go, submitted elsewhere or replaced meanwhile.
-  try {
-    await confirmOpen(open)
-  } catch (error) {
-    return stop(`${error instanceof Error ? error.message : String(error)} Its marks were not submitted.`)
-  }
+  if (!(await isOpen(open))) return { submitted: false, result: await carryOn(open, `script ${evaluation.id} was no longer open when its marks were about to be sent`, false) }
 
   const pages = payload.pages.map(({ bytes, url }) => ({ dataUrl: dataUrl(bytes, "image/jpeg"), url, ...jpegSize(bytes) }))
   let said: string
@@ -926,22 +932,10 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
       said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
     }
   } catch (error) {
-    const why = `submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`
-    return auto ? { submitted: false, result: await carryOn(open, why) } : stop(why)
+    return { submitted: false, result: await carryOn(open, `submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`) }
   }
-  if (!/success/i.test(said)) {
-    if (auto) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
-    // The portal may have put a different script in the tab (seen: "No running script found. Displaying new script.").
-    const view = await observePortal(tab.id)
-    const shown = view.kind === "open" ? view.shown : null
-    const moved = shown && shown.id !== evaluation.id
-    // Still the same script (and still locked): keep it, so `skip` can let it go.
-    state.open = moved ? { evaluation: shown, tabId: tab.id } : shown ? open : null
-    return stop(
-      `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}. Do not submit it again; the teacher should check it in the portal.` +
-        (moved ? ` The portal now shows script ${shown.id} instead, which holds the account; \`grade\` grades it if the teacher says to go on.` : ""),
-    )
-  }
+  // Seen: "No running script found. Displaying new script.", the portal having put a different script in the tab.
+  if (!/success/i.test(said)) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
 
   state.submitted++
   const lines = [`SUBMITTED script ${evaluation.id}: ${marks}/${max}${auto ? " (yolo mode, no review)" : ""}. The portal confirmed it. Submitted this session: ${state.submitted}.`]
@@ -974,35 +968,47 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
 }
 
 /**
- * Yolo mode does not stop a batch over one submit the portal did not confirm: the script is never sent
- * again (it may have been saved), it is listed for the teacher, and the batch goes on from whatever the
- * portal holds now. A script still open and running after the submit was not saved: it is let go, so
- * it goes back to the queue for later, and remembered as skipped. Anything else still stops.
+ * A script that cannot be finished is passed over, never a reason to stop: if it is no longer open on its
+ * question, its submit went through or someone else has it. One whose submit the portal did not confirm
+ * (`sent`) is never sent again and is listed for the teacher; one it let go before its marks were sent
+ * simply went back to the queue. A script still open and running after the submit was not saved: it is
+ * let go, so it goes back to the queue for later, and remembered as skipped. The work goes on from
+ * whatever the portal holds now; only the login page, a tab that does not answer, or a script of another
+ * question running stops it.
  */
-async function carryOn(open: OpenScript, why: string): Promise<Result> {
+async function carryOn(open: OpenScript, why: string, sent = true): Promise<Result> {
   const { evaluation, tabId } = open
-  const stopping = (more: string) => ok([`STOP: ${why}. ${more} Do not submit it again. Tell the teacher in one or two sentences and wait.`])
-  state.unconfirmed.push(evaluation.id)
+  const stopping = (more: string) => ok([`STOP: ${why}. ${more}${sent ? " Do not submit it again." : ""} Tell the teacher in one or two sentences and wait.`])
+  if (sent) state.unconfirmed.push(evaluation.id)
   const question = await nameOf(evaluation.key, tabId)
   const view = await observePortal(tabId).catch(() => null)
   if (!view || view.kind === "login") return stopping(view ? "The portal shows the login page." : "The tab does not answer.")
-  const note = `NOT CONFIRMED: ${why}. It is never submitted again; it is listed for the teacher (${state.unconfirmed.length} so far: ${state.unconfirmed.join(", ")}). Yolo mode: carry on with the batch and name these scripts in your final report.`
+  const note = sent
+    ? `NOT CONFIRMED: ${why}. It is never submitted again; it is listed for the teacher (${state.unconfirmed.length} so far: ${state.unconfirmed.join(", ")}). Carry on and name these scripts in your final report.`
+    : `PASSED OVER: ${why}. Nothing was sent: it was submitted already or someone else has it. Carry on.`
   if (view.kind === "open" && view.shown.id !== evaluation.id) {
     state.open = { evaluation: view.shown, tabId }
     return ok([note, `The portal now shows script ${view.shown.id}, which holds the account. Next: \`grade\` grades it.`])
   }
   if (view.kind === "open") {
+    if (!sent) {
+      state.open = { evaluation: view.shown, tabId }
+      return ok([note, `It is open and running again. Next: \`grade\` grades it.`])
+    }
     const released = await letGo(tabId, evaluation.id)
     if (!released.released) return stopping(released.message)
     state.skipped.set(evaluation.id, "its submit was not confirmed")
     state.open = null
-    return ok([note, `It was still open and running, so it was let go back to the queue. Next: ${question.includes("`grade") ? "the same question again, " : ""}${question}.`])
+    return ok([note, `It was still open and running, so it was let go back to the queue. Next: the same question again, ${question}.`])
   }
-  if (view.kind === "idle") {
+  // Nothing of this question is open in the tab any more (a script of it may still run on the account,
+  // which opening the question shows again): open the question afresh. A tab still on this script, with
+  // a script of its question running that the portal will not name, may be this one: that stops.
+  if (view.kind !== "elsewhere" || (sameQuestion(view.running.key, evaluation.key) && view.shown?.id !== evaluation.id)) {
     state.open = null
-    return ok([note, `No script is open or running now. Next: the same question again, ${question}.`])
+    return ok([note, `No script of this question is open in the tab now. Next: the same question again, ${question}.`])
   }
-  return stopping(view.kind === "stale" ? `The tab shows script ${view.shown.id}, which is not running.` : `A script of ${await nameOf(view.running.key, tabId)} is running that the tab does not show.`)
+  return stopping(`A script of ${await nameOf(view.running.key, tabId)} is running that the tab does not show.`)
 }
 
 /**
@@ -1043,6 +1049,12 @@ const tally = (marks: number[]) =>
     .map((m) => `${m} ×${marks.filter((x) => x === m).length}`)
     .join(", ")
 
+/** How long a batch waits to read one script from the tab, the question's photo included, before it stops. */
+const SCRAPE_MS = 3 * 60_000
+
+/** Scripts in a row a batch passes over before it stops: past that, something keeps taking them away. */
+const MAX_IN_A_ROW = 5
+
 async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: number; categoryArg?: string; entryArg?: string; fs: Fs; signal: AbortSignal }): Promise<Result> {
   Object.assign(batch, { running: true, stopAsked: false, submitted: 0, target: count })
   const started = Date.now()
@@ -1054,9 +1066,15 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
   let question = ""
   // Why the loop ended, in the words `grade` or `submit` would have used.
   let ending: string[] = []
+  // Scripts gone from the question before their marks were sent, and how many in a row: a portal that
+  // takes every script away is not one to keep reopening.
+  const passedOver: string[] = []
+  let inARow = 0
+  // The question to open afresh after a script was passed over and the tab holds nothing of it.
+  let reopen: { index: string; id: string } | null = categoryArg ? { index: categoryArg, id: entryArg! } : null
   try {
     const tab = await portalTab()
-    for (let first = true; ; first = false) {
+    for (let first = true, again = false; ; first = false) {
       if (batch.submitted >= count) {
         ending = ["The count is reached. The portal has opened the next script: leave it open for the teacher."]
         break
@@ -1068,9 +1086,9 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
       signal.throwIfAborted()
       activity.set(`batch: ${batch.submitted}/${count} submitted`)
       let expectId: string
-      if (first && categoryArg) {
-        const category = pickCategory(state.categories ?? (await loadCategories(tab.id)), categoryArg)
-        const opened = await openNext(tab.id, Number(categoryArg), category, entryArg!)
+      if ((first && categoryArg) || (again && reopen)) {
+        const category = pickCategory(state.categories ?? (await loadCategories(tab.id)), reopen!.index)
+        const opened = await openNext(tab.id, Number(reopen!.index), category, reopen!.id)
         if ("result" in opened) {
           ending = [opened.result.stdout.trim() || opened.result.stderr.trim()]
           break
@@ -1082,11 +1100,20 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
       } else {
         expectId = (await settledOpen(tab.id)).id
       }
-      const { evaluation, dir } = await scrapeOpenTab(tab.id, fs, false, expectId).catch(async () =>
-        // The tab was not ready after all: wait for it, as a fresh start would.
-        scrapeOpenTab(tab.id, fs, false, (await settledOpen(tab.id)).id),
+      // Never all night on one read: the portal lets a script go that sits open too long.
+      const { evaluation, dir } = await within(
+        SCRAPE_MS,
+        `Reading script ${expectId} from the tab`,
+        scrapeOpenTab(tab.id, fs, false, expectId).catch(async () =>
+          // The tab was not ready after all: wait for it, as a fresh start would.
+          scrapeOpenTab(tab.id, fs, false, (await settledOpen(tab.id)).id),
+        ),
       )
       question ||= await nameOf(evaluation.key, tab.id)
+      if (!reopen) {
+        const at = whereIs(evaluation.key)
+        if (at) reopen = { index: String(at.index), id: at.id }
+      }
       const open = { evaluation, dir, tabId: tab.id }
       if (!(await savedSolution(fs, dir))) {
         const solved = await solveThroughFailures(() => runSolve({ open, note: undefined, fs, signal }), { signal, stopAsked: () => batch.stopAsked, waited })
@@ -1107,21 +1134,33 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
         ending = [`STOP: script ${evaluation.id} was already sent to the portal; it is never sent twice. Tell the teacher.`]
         break
       }
-      // A review is the teacher's time: only ask for one on a script the account still runs. In yolo mode
-      // the submit itself checks that, a moment later.
-      if (!(await yoloMode())) await confirmOpen(open)
       const before = state.submitted
       // Read before the submit: a sent script's files are deleted.
       const given = (JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution).result.marks
-      const result = await runSubmit({ open, fs, signal, via: "batch" })
+      // A review is the teacher's time: only ask for one on a script the account still runs. In yolo mode
+      // the submit itself checks that, a moment later.
+      const result =
+        !(await yoloMode()) && !(await isOpen(open))
+          ? await carryOn(open, `script ${evaluation.id} was no longer open after grading, before its review`, false)
+          : await runSubmit({ open, fs, signal, via: "batch" })
       if (state.submitted > before) {
         batch.submitted++
         marks.push(given)
+        inARow = 0
       }
-      // Go on only to the next script of the same question, which Submit & Next opened and the account now runs.
+      if (/^PASSED OVER:/m.test(result.stdout)) passedOver.push(evaluation.id)
+      // Go on to the next script of the same question, which Submit & Next opened and the account now runs,
+      // or, after a script was passed over or skipped and the tab holds nothing, open the question again.
       const next = state.open
-      const goOn = !/\bSTOP:/.test(result.stdout) && next !== null && next.evaluation.id !== evaluation.id && sameQuestion(next.evaluation.key, evaluation.key)
-      if (!goOn) {
+      const stopped = /\bSTOP:/.test(result.stdout)
+      const goOn = !stopped && next !== null && next.evaluation.id !== evaluation.id && sameQuestion(next.evaluation.key, evaluation.key)
+      const lost = /^(PASSED OVER|NOT CONFIRMED):|^The teacher skipped script/m.test(result.stdout)
+      again = !stopped && !goOn && next === null && lost && reopen !== null
+      if (again && ++inARow > MAX_IN_A_ROW) {
+        ending = [`STOP: ${MAX_IN_A_ROW} scripts in a row were gone before their marks could be sent. Tell the teacher in one or two sentences and wait.`]
+        break
+      }
+      if (!goOn && !again) {
         // The SUBMITTED line is in the tally already; the rest says what the portal holds now and what next.
         ending = result.stdout
           .trim()
@@ -1145,6 +1184,7 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
     ...(waited.times ? [`Waited ${Math.round(waited.ms / 60_000)} min for ChatGPT (its usage limit or overloaded servers, ${waited.times} time(s)).`] : []),
     ...(waited.retries ? [`Solved again after a failed solve ${waited.retries} time(s).`] : []),
     ...(unconfirmed.length ? [`NOT CONFIRMED (never sent again; name these in your report): ${unconfirmed.join(", ")}.`] : []),
+    ...(passedOver.length ? [`Passed over (gone from the question before their marks were sent; nothing sent): ${passedOver.join(", ")}.`] : []),
     ...ending,
   ])
 }

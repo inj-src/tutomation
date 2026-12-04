@@ -361,7 +361,16 @@ function readQuestion() {
   return readQuestionText(question, answer && getComputedStyle(answer).display !== "none" ? answer : null)
 }
 
-const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)))
+// Chrome draws no frames for a tab nobody can see (the screen off, the window minimised or covered), so
+// waiting on one alone could last all night: half a second is as good as a frame for what waits on it.
+const frame = () =>
+  new Promise((r) => {
+    const late = setTimeout(r, 500, null)
+    requestAnimationFrame(() => {
+      clearTimeout(late)
+      r(null)
+    })
+  })
 
 const viewport = (): Viewport => ({
   scrollX,

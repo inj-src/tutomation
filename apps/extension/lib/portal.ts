@@ -11,6 +11,13 @@ export async function portalTab() {
   return tab as typeof tab & { id: number }
 }
 
+/** `promise`, or an error saying `what` took longer than `ms`: for steps that can wait forever. */
+export function within<T>(ms: number, what: string, promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)}s.`)), ms)))
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
+}
+
 /** Asks the content script in `tabId` to do something; its errors become thrown errors. */
 export async function ask<T extends Request["type"]>(tabId: number, request: Extract<Request, { type: T }>): Promise<Replies[T]> {
   let reply: Reply<T> | undefined
@@ -113,6 +120,9 @@ export function whileNavigatingEarly(tabId: number, from: { id: string; key: str
   })
 }
 
+/** How long one screenshot may take. */
+const CAPTURE_MS = 20_000
+
 /** Chrome allows about two `captureVisibleTab` calls per second. */
 const CAPTURE_GAP_MS = 600
 
@@ -137,7 +147,10 @@ export async function captureRegion(tabId: number, rect: Rect): Promise<Uint8Arr
       const view = await ask(tabId, { type: "scroll-to", y })
       const wait = CAPTURE_GAP_MS - (Date.now() - lastShot)
       if (wait > 0) await new Promise((r) => setTimeout(r, wait))
-      const shot = await createImageBitmap(await (await fetch(await browser.tabs.captureVisibleTab(tab.windowId, { format: "png" }))).blob())
+      // Chrome takes no screenshot of a window it is not drawing (minimised, covered, the screen off): it would wait.
+      const shot = await createImageBitmap(
+        await (await fetch(await within(CAPTURE_MS, "Photographing the question (is the browser window hidden or the screen off?)", browser.tabs.captureVisibleTab(tab.windowId, { format: "png" })))).blob(),
+      )
       lastShot = Date.now()
       // Screenshots are in device pixels; the page speaks CSS pixels.
       const scale = shot.height / view.height
@@ -155,8 +168,12 @@ export async function captureRegion(tabId: number, rect: Rect): Promise<Uint8Arr
   return new Uint8Array(await (await out.convertToBlob({ type: "image/png" })).arrayBuffer())
 }
 
+/** How long one script image may take to download. */
+const DOWNLOAD_MS = 60_000
+
 export async function download(url: string) {
-  const response = await fetch(url)
+  // A stalled download would hold the script open until the portal lets it go.
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_MS) })
   if (!response.ok) throw new Error(`Could not download a script image (${response.status}).`)
   const mimeType = response.headers.get("content-type")?.split(";")[0] ?? "image/jpeg"
   return { bytes: new Uint8Array(await response.arrayBuffer()), mimeType }

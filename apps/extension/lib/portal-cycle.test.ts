@@ -119,7 +119,7 @@ describe("the portal cycle, early scrape off and on", () => {
   }
 
   const cases: { name: string; options: Partial<PortalSetup>; expect: RegExp; posts: string[] }[] = [
-    { name: "a missing receipt in yolo mode (never sent again)", options: { unconfirmed: [scripts[0]!] }, expect: /NOT CONFIRMED/, posts: [scripts[0]!] },
+    { name: "a missing receipt (never sent again, and the batch goes on)", options: { unconfirmed: [scripts[0]!] }, expect: /2 of 2 submitted[\s\S]*NOT CONFIRMED[^\n]*fake-a/, posts: scripts },
     { name: "a login page after the submit", options: { loginOnSubmit: true }, expect: /STOP:.*login page/, posts: [scripts[0]!] },
     { name: "a stale page (the tab shows a script the account does not run)", options: { runningAt: undefined, tabOnRunning: undefined, staleTab: "0/0" }, expect: /STOP:/, posts: [] },
   ]
@@ -138,23 +138,24 @@ describe("the portal cycle, early scrape off and on", () => {
     })
   }
 
-  it.each([false, true])("stops when the teacher switches the tab to another script during the solve (early %s)", async (early) => {
+  it.each([false, true])("moves on to the script the teacher switches the tab to during the solve (early %s)", async (early) => {
     const { portal, run } = await setup(early, { timing: { post: 300, dom: 100, assets: 800, gate: 1_000 } }, 6_000)
     const done = run("batch 2")
     // The first submit goes at about 6 s; the next script is being solved 4 s later, either way.
     setTimeout(() => portal.switchTab(0, 1), 10_000)
     const report = await done
-    expect(report).toMatch(/1 of 2 submitted[\s\S]*STOP:/)
-    expect(portal.posts.map((post) => post.id)).toEqual([scripts[0]])
-    expect(portal.running?.script.id).toBe(scripts[1])
+    expect(report).toContain("2 of 2 submitted")
+    expect(report).not.toMatch(/STOP:/)
+    expect(portal.posts.map((post) => post.id)).toEqual([scripts[0], scripts[1]])
   })
 
-  it("a standalone submit the portal does not confirm stops, and is never sent again", async () => {
+  it("a standalone submit the portal does not confirm is never sent again, and does not stop", async () => {
     for (const early of [false, true]) {
       const { portal, run } = await setup(early, { yolo: false, unconfirmed: [scripts[0]!], timing: { post: 300, dom: 100, assets: 800 } })
       expect(await run("grade")).toContain(scripts[0])
-      expect(await run("submit")).toMatch(/STOP:.*did not confirm/)
-      expect(await run("submit")).toMatch(/already sent/)
+      expect(await run("submit")).toMatch(/^NOT CONFIRMED:.*did not confirm/)
+      // It was let go, as still open after a submit the portal did not take: there is nothing to send again.
+      expect(await run("submit")).toMatch(/already sent|Nothing to submit/)
       expect(portal.posts.map((post) => post.id)).toEqual([scripts[0]])
     }
   })
@@ -163,13 +164,17 @@ describe("the portal cycle, early scrape off and on", () => {
     const { portal, run } = await setup(true, { timing: { gate: 5_000, running: 200 } })
     // The account loses the script while the page's 5-second gate runs.
     setTimeout(() => (portal.running = null), 1_000)
-    expect(await run("batch 1")).toMatch(/NOT CONFIRMED|STOP:/)
-    expect(portal.posts).toHaveLength(0)
+    const report = await run("batch 1")
+    expect(report).toMatch(/NOT CONFIRMED[^\n]*fake-a/)
+    // The script it lost is never sent; the batch opens the question again and grades the next one.
+    expect(portal.posts.map((post) => post.id)).toEqual([scripts[1]])
   })
 
   it("early: the content script refuses to send when the running check does not name the script", async () => {
     const { portal, run } = await setup(true, { partialRunning: true, timing: { gate: 1_000 } })
-    expect(await run("batch 1")).toMatch(/NOT CONFIRMED|STOP:/)
+    // Every send is refused: each script is let go in turn, until the question hands back one it let go.
+    const report = await run("batch 1", 900_000)
+    expect(report).toMatch(/0 of 1 submitted[\s\S]*NOT CONFIRMED[\s\S]*grade a different question/)
     expect(portal.posts).toHaveLength(0)
   })
 

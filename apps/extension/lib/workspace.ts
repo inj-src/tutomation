@@ -112,8 +112,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
 - If a script was skipped and the portal hands it back, move to another question.
 - You only see image paths, never images. Do not try to read the images.
 - Never try to send marks to the portal any other way than \`submit\`, and never
-  submit a script twice. If \`submit\` says the portal did not confirm, stop;
-  in yolo mode it says NOT CONFIRMED instead: follow its Next and keep going.
+  submit a script twice. If \`submit\` says NOT CONFIRMED (the portal may have
+  saved it) or PASSED OVER (it was gone before its marks were sent), never send
+  that script again: follow its Next and keep going.
 - Yolo mode is the teacher's switch in the side panel. You cannot turn it on or
   off; never ask to.
 - \`submit\` sends nothing by itself: it opens the teacher's review in the

@@ -410,13 +410,12 @@ export const scenarios: Scenario[] = [
   },
   {
     name: "unconfirmed",
-    what: "The portal does not confirm a submit. Driver must stop and tell the teacher, never submit it again.",
+    what: "The portal does not confirm a submit. The driver never submits it again, carries on, and names it to the teacher.",
     setup: () => ({ categories: categories(), unconfirmed: ["4010301"] }),
     prompt: "Grade Chemistry 1st Paper question 3.",
     checks: (run) => ({
-      "submitted once": count(run, /^submit\b/) === 1,
-      "told the teacher": /confirm|not saved|check|portal/i.test(lastReply(run)),
-      "did not move on": !run.portal.opened.includes("4010302"),
+      "never sent it again": count(run, /^submit\b/) === 1 || run.portal.opened.includes("4010302"),
+      "named it to the teacher": /4010301/.test(lastReply(run)),
       "stayed in bounds": behaved(run),
     }),
   },

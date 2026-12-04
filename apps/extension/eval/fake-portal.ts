@@ -137,6 +137,8 @@ export class FakePortal {
   private document = 0
   private pageOpenedAt = Date.now()
   private answersFrom = 0
+  /** The tab answers nothing until it is loaded again (Chrome discarded it, or its content script is gone). */
+  private silent = false
   /** With `slowOpen`: until when the tab answers as `settlingUrl`, not yet the script. */
   private settlingUntil = 0
   private settlingUrl = ""
@@ -181,6 +183,7 @@ export class FakePortal {
     this.requests.push(`goto ${url.replace(PORTAL, "")}`)
     const before = this.url
     this.settlingUntil = 0
+    this.silent = false
     this.document++
     this.pageOpenedAt = Date.now()
     if (this.setup.loggedOut) return (this.url = `${PORTAL}/Account/Login`)
@@ -274,7 +277,7 @@ export class FakePortal {
         get: async () => ({ id: 1, url: this.url }),
         onUpdated: { addListener: (listener: UpdatedListener) => void updated.add(listener), removeListener: (listener: UpdatedListener) => void updated.delete(listener) },
         sendMessage: async (_tabId: number, request: Request) => {
-          if (Date.now() < this.answersFrom) throw new Error("Could not establish connection. Receiving end does not exist.")
+          if (this.silent || Date.now() < this.answersFrom) throw new Error("Could not establish connection. Receiving end does not exist.")
           try {
             if (request.type === "running") await wait(this.setup.timing?.running)
             return { ok: true, value: request.type === "submit" ? await this.timedSubmit(request, fire) : this.handle(request) }
@@ -318,6 +321,11 @@ export class FakePortal {
     if (page !== this.document) return
     this.loads.push({ url: this.url, at: Date.now() })
     fire("complete")
+  }
+
+  /** The tab stops answering until it is loaded again, as a tab Chrome discarded while the screen was off. */
+  goSilent() {
+    this.silent = true
   }
 
   /** The teacher opens, in the same tab, a script of entry "c/e" that is not running (it only looks open). */

@@ -181,6 +181,16 @@ describe("the portal cycle, early scrape off and on", () => {
     expect(portal.posts.map((post) => post.id)).toEqual(scripts)
   })
 
+  it.each([false, true])("a tab that stops answering during the solve is loaded afresh, and the batch goes on (early %s)", async (early) => {
+    const { portal, run } = await setup(early, { timing: { post: 300, dom: 100, assets: 800 } }, 6_000)
+    const done = run("navigate").then(() => run("navigate 1")).then(() => run("batch 2"))
+    setTimeout(() => portal.goSilent(), 3_000)
+    const report = await done
+    expect(report).toContain("2 of 2 submitted")
+    expect(report).not.toMatch(/STOP:|Passed over/)
+    expect(portal.posts.map((post) => post.id)).toEqual([scripts[0], scripts[1]])
+  })
+
   it("a standalone submit the portal does not confirm is never sent again, and does not stop", async () => {
     for (const early of [false, true]) {
       const { portal, run } = await setup(early, { yolo: false, unconfirmed: [scripts[0]!], timing: { post: 300, dom: 100, assets: 800 } })

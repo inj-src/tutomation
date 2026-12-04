@@ -295,9 +295,10 @@ async function openNext(tabId: number, categoryIndex: number, category: Category
     const where = shown && sameScript(running, shown) ? ` The tab shows it (script ${shown.id}): \`grade\` grades it.` : ""
     return { result: fail(`Another script is running on this account: ${await nameOf(running.key, tabId)}.${where} Ask the teacher whether to finish it or \`release\` it.`) }
   }
-  const before = await observePortal(tabId)
-  if (before.kind === "login") return { result: fail("The portal shows the login page. Ask the teacher to log in.") }
-  if ((before.kind === "open" || before.kind === "elsewhere") && !sameQuestion(before.running.key, entry.key)) return await blocked(before.running, before.shown)
+  // A tab that does not answer is loaded afresh by the open below; the portal itself never opens a second script.
+  const before = await observePortal(tabId).catch(() => null)
+  if (before?.kind === "login") return { result: fail("The portal shows the login page. Ask the teacher to log in.") }
+  if ((before?.kind === "open" || before?.kind === "elsewhere") && !sameQuestion(before.running.key, entry.key)) return await blocked(before.running, before.shown)
 
   const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
   await goTo(tabId, url)
@@ -487,6 +488,8 @@ async function mustBeRunning(tabId: number) {
 
 /** How long `grade` waits for the tab to show the running script before it reloads the tab, and again after. */
 const SETTLE_MS = 15_000
+/** How long a tab that does not answer is waited for before the question is opened afresh. */
+const SILENT_MS = 30_000
 const POLL_MS = 1_000
 
 /**
@@ -1007,13 +1010,24 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
 async function carryOn(open: OpenScript, why: string, sent = true): Promise<Result> {
   const { evaluation, tabId } = open
   const stopping = (more: string) => ok([`STOP: ${why}. ${more}${sent ? " Do not submit it again." : ""} Tell the teacher in one or two sentences and wait.`])
-  if (sent) state.unconfirmed.push(evaluation.id)
+  if (sent && !state.unconfirmed.includes(evaluation.id)) state.unconfirmed.push(evaluation.id)
   const question = await nameOf(evaluation.key, tabId)
-  const view = await observePortal(tabId).catch(() => null)
-  if (!view || view.kind === "login") return stopping(view ? "The portal shows the login page." : "The tab does not answer.")
+  // A tab between pages, or one Chrome discarded while hidden, answers again soon or once loaded afresh.
+  let view = await observePortal(tabId).catch(() => null)
+  for (const until = Date.now() + SILENT_MS; !view && Date.now() < until; ) {
+    await new Promise((r) => setTimeout(r, POLL_MS))
+    view = await observePortal(tabId).catch(() => null)
+  }
+  if (view?.kind === "login") return stopping("The portal shows the login page.")
   const note = sent
     ? `NOT CONFIRMED: ${why}. It is never submitted again; it is listed for the teacher (${state.unconfirmed.length} so far: ${state.unconfirmed.join(", ")}). Carry on and name these scripts in your final report.`
     : `PASSED OVER: ${why}. Nothing was sent: it was submitted already or someone else has it. Carry on.`
+  if (!view) {
+    // Opening the question again loads the tab afresh: the portal shows a script of it still running, never a second one.
+    if (sent) state.skipped.set(evaluation.id, "its submit was not confirmed")
+    state.open = null
+    return ok([note, `The tab did not answer for ${SILENT_MS / 1000}s; it is loaded afresh. Next: the same question again, ${question}.`])
+  }
   if (view.kind === "open" && view.shown.id !== evaluation.id) {
     state.open = { evaluation: view.shown, tabId }
     return ok([note, `The portal now shows script ${view.shown.id}, which holds the account. Next: \`grade\` grades it.`])
@@ -1102,6 +1116,10 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
   let reopen: { index: string; id: string } | null = categoryArg ? { index: categoryArg, id: entryArg! } : null
   try {
     const tab = await portalTab()
+    // Chrome may discard a tab hidden for long (the screen off all night): the batch's tab stays.
+    await Promise.resolve()
+      .then(() => browser.tabs.update(tab.id, { autoDiscardable: false }))
+      .catch(() => {})
     for (let first = true, again = false; ; first = false) {
       if (batch.submitted >= count) {
         ending = ["The count is reached. The portal has opened the next script: leave it open for the teacher."]
@@ -1158,20 +1176,19 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
         ending = [`Stopped as asked. Script ${evaluation.id} is graded and still open: \`submit\` sends it, or leave it for the teacher.`]
         break
       }
-      if (state.sent.has(evaluation.id)) {
-        ending = [`STOP: script ${evaluation.id} was already sent to the portal; it is never sent twice. Tell the teacher.`]
-        break
-      }
       const before = state.submitted
       // Read before the submit: a sent script's files are deleted.
       const given = (JSON.parse(await fs.readFile(`${dir}/solution.json`)) as Solution).result.marks
       // A review is the teacher's time: only ask for one on a script the account still runs. In yolo mode
       // the submit itself checks that, a moment later.
-      const result =
-        !(await yoloMode()) && !(await isOpen(open))
+      const result = state.sent.has(evaluation.id)
+        ? await carryOn(open, `script ${evaluation.id} was already sent to the portal once, and is never sent twice`)
+        : !(await yoloMode()) && !(await isOpen(open))
           ? await carryOn(open, `script ${evaluation.id} was no longer open after grading, before its review`, false)
           : await runSubmit({ open, fs, signal, via: "batch" })
       if (state.submitted > before) {
+        // Passed over once (the tab went silent), then sent after all: not passed over.
+        if (passedOver.includes(evaluation.id)) passedOver.splice(passedOver.indexOf(evaluation.id), 1)
         batch.submitted++
         marks.push(given)
         inARow = 0

@@ -97,7 +97,9 @@ Run these in the shell. Nothing else in this workspace touches the portal.
   something else meanwhile, run \`batch stop\` first and wait for its report.
 - A batch does not stop on a hiccup. A script that is gone (submitted
   already, taken by someone else, no longer open) or a tab that did not
-  answer is never a reason to stop: if a batch ends on one anyway, run
+  answer is never a reason to stop, nor is a command failing with a network
+  error ("Failed to fetch", a timeout): run that command again, up to three
+  times. If a batch ends on one of these anyway, run
   \`status\`, then \`batch <the rest>\` on the open script, or
   \`batch <the rest> <c> <q>\` when none is open. Stop only for the login
   page, a script of another question holding the account, or the same

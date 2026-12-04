@@ -1198,10 +1198,12 @@ async function runBatch({ count, categoryArg, entryArg, fs, signal }: { count: n
       // or, after a script was passed over or skipped and the tab holds nothing, open the question again.
       const next = state.open
       const stopped = /\bSTOP:/.test(result.stdout)
-      const goOn = !stopped && next !== null && next.evaluation.id !== evaluation.id && sameQuestion(next.evaluation.key, evaluation.key)
+      // The same script open and running again, nothing of it sent (a check the network dropped): it is graded already, send it.
+      const sameAgain = next !== null && next.evaluation.id === evaluation.id && !state.sent.has(evaluation.id)
+      const goOn = !stopped && next !== null && (next.evaluation.id !== evaluation.id || sameAgain) && sameQuestion(next.evaluation.key, evaluation.key)
       const lost = /^(PASSED OVER|NOT CONFIRMED):|^The teacher skipped script/m.test(result.stdout)
       again = !stopped && !goOn && next === null && lost && reopen !== null
-      if (again && ++inARow > MAX_IN_A_ROW) {
+      if ((again || (goOn && sameAgain)) && ++inARow > MAX_IN_A_ROW) {
         ending = [`STOP: ${MAX_IN_A_ROW} scripts in a row were gone before their marks could be sent. Tell the teacher in one or two sentences and wait.`]
         break
       }

@@ -190,15 +190,25 @@ async function entries(href: string): Promise<Entry[]> {
   })
 }
 
-async function postPortal(path: string) {
-  const response = await fetch(path, { method: "POST", credentials: "include", headers: { "x-requested-with": "XMLHttpRequest" } })
+/** Waits between tries of a read-only call the network dropped ("Failed to fetch") or the server failed (5xx). */
+const RETRY_MS = [2_000, 5_000, 10_000]
+
+async function postPortal(path: string, readOnly = false) {
+  const send = () => fetch(path, { method: "POST", credentials: "include", headers: { "x-requested-with": "XMLHttpRequest" } })
+  let response = await send().catch((error: unknown) => error as Error)
+  for (const wait of readOnly ? RETRY_MS : []) {
+    if (response instanceof Response && response.status < 500) break
+    await new Promise((r) => setTimeout(r, wait))
+    response = await send().catch((error: unknown) => error as Error)
+  }
+  if (!(response instanceof Response)) throw response
   if (isLoginPath(new URL(response.url).pathname)) throw new Error("Logged out: the teacher must log in to the portal.")
   if (!response.ok) throw new Error(`The portal answered ${response.status} for ${path}.`)
   return (await response.json()) as { isSuccess: boolean; messasge?: string; runningDto?: Record<string, unknown> | null }
 }
 
 async function running(): Promise<Running | null> {
-  const reply = await postPortal("/Teacher/SaqEvaluation/CheckForRunningSaqOnlineWrittenExamEvaluation")
+  const reply = await postPortal("/Teacher/SaqEvaluation/CheckForRunningSaqOnlineWrittenExamEvaluation", true)
   if (!reply.isSuccess) throw new Error(reply.messasge || "The running-script check failed.")
   const dto = reply.runningDto
   if (!dto) return null

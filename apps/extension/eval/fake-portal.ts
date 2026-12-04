@@ -137,6 +137,8 @@ export class FakePortal {
   private document = 0
   private pageOpenedAt = Date.now()
   private answersFrom = 0
+  /** Running checks still to fail as if the network dropped them (after the content script's own retries). */
+  private droppedChecks = 0
   /** The tab answers nothing until it is loaded again (Chrome discarded it, or its content script is gone). */
   private silent = false
   /** With `slowOpen`: until when the tab answers as `settlingUrl`, not yet the script. */
@@ -323,6 +325,11 @@ export class FakePortal {
     fire("complete")
   }
 
+  /** The next `n` running checks fail as if the network dropped them. */
+  dropRunningChecks(n: number) {
+    this.droppedChecks = n
+  }
+
   /** The tab stops answering until it is loaded again, as a tab Chrome discarded while the screen was off. */
   goSilent() {
     this.silent = true
@@ -430,6 +437,7 @@ export class FakePortal {
         )
       }
       case "running": {
+        if (this.droppedChecks > 0 && this.droppedChecks--) throw new Error("Failed to fetch")
         if (!this.running) return reply(null)
         const { key, script, category } = this.running
         if (this.setup.partialRunning) {

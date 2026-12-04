@@ -7,6 +7,7 @@ import type { ShadowRootContentScriptUi } from "wxt/utils/content-script-ui/shad
 import { ApprovalDialog } from "@/components/ApprovalDialog"
 import { fetchDataUrl, type FetchDataUrlMessage } from "@/lib/data-url"
 import { drawReference } from "@/lib/draw-reference"
+import { hasUnseenMath, type TypesetUnseenMathMessage } from "@/lib/unseen-math"
 import {
   entryKey,
   listRefusal,
@@ -68,8 +69,7 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
       hideReference()
       return null
     case "draw-reference":
-      if (!shownReference) throw new Error("The question is not shown: read the evaluation with its reference first.")
-      return drawReference(shownReference.parts, shownReference.rect, pageFetch)
+      return drawShownReference()
     case "read-question":
       return readQuestion()
     case "viewport":
@@ -377,6 +377,34 @@ async function readEvaluation(includeReference = true): Promise<Evaluation> {
   }
 }
 
+/** The region around `parts`, in document pixels. */
+function measureParts(parts: Element[]): Rect {
+  const rects = parts.map((el) => el.getBoundingClientRect())
+  const left = Math.min(...rects.map((r) => r.left))
+  const top = Math.min(...rects.map((r) => r.top))
+  const right = Math.max(...rects.map((r) => r.right))
+  const bottom = Math.max(...rects.map((r) => r.bottom))
+  return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
+}
+
+/**
+ * Draws the question and sample answer that `read-evaluation` showed. In a tab nobody has seen, the
+ * portal's formulas inside the answer still wait to be typeset (see unseen-math.ts): the extension has
+ * them typeset first, then the region is measured again, since they change its height.
+ */
+async function drawShownReference() {
+  if (!shownReference) throw new Error("The question is not shown: read the evaluation with its reference first.")
+  const { parts } = shownReference
+  if (hasUnseenMath(parts)) {
+    const settled = quiet(parts, 300, 3_000)
+    const reply = (await browser.runtime.sendMessage({ type: "typeset-unseen-math" } satisfies TypesetUnseenMathMessage)) as { ok: true; value: number } | { ok: false; error: string } | undefined
+    if (!reply?.ok) throw new Error(`The page's formulas could not be typeset for the drawing: ${reply ? reply.error : "the extension did not answer"}.`)
+    await settled
+    shownReference.rect = measureParts(parts)
+  }
+  return drawReference(parts, shownReference.rect, pageFetch)
+}
+
 /** A file for `draw-reference`: the portal's own with the teacher's session, another site's through the extension (the page's CORS rules would refuse it). */
 async function pageFetch(url: string) {
   if (url.startsWith("data:")) return url
@@ -473,14 +501,7 @@ async function showReference(): Promise<Rect | null> {
   shownReference = { button, clicked, answer, display: prevDisplay, hidden: [], parts, rect: { x: 0, y: 0, width: 0, height: 0 } }
 
   const imgsLoaded = () => parts.every((p) => [...p.querySelectorAll("img")].every((img) => img.complete))
-  const measure = (): Rect => {
-    const rects = parts.map((el) => el.getBoundingClientRect())
-    const left = Math.min(...rects.map((r) => r.left))
-    const top = Math.min(...rects.map((r) => r.top))
-    const right = Math.max(...rects.map((r) => r.right))
-    const bottom = Math.max(...rects.map((r) => r.bottom))
-    return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
-  }
+  const measure = () => measureParts(parts)
   let rect = measure()
   if (deadline) {
     // Hidden: settled = its images decoded, the fonts loaded and nothing changing (MathJax typesetting) for a moment.

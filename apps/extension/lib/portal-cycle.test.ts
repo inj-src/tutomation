@@ -15,7 +15,7 @@ const fake = () => world.portal!
 vi.mock("./portal", async (original) => ({
   ...(await original<typeof import("./portal")>()),
   goTo: async (_tab: number, url: string) => fake().goTo(url),
-  captureRegion: async () => new Uint8Array([137, 80, 78, 71]),
+  photographReference: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), drawn: false }),
   download: (url: string) => fake().download(url),
 }))
 vi.mock("./runs", () => ({ keepRun: async () => {}, keepFailedRun: async () => {} }))

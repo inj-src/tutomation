@@ -53,6 +53,8 @@ export interface Evaluation {
   /** Where the question and sample answer are, in document pixels, with the sample answer shown. */
   referenceRect: Rect | null
   redirectMsg: string | null
+  /** Whether Chrome counts the tab as seen. A hidden tab is not drawn, so its question cannot be screenshotted. */
+  visibility: DocumentVisibilityState
 }
 
 export type PageKind = "login" | "evaluation" | "other"
@@ -112,6 +114,8 @@ export type Request =
   | { type: "release" }
   | { type: "read-evaluation"; includeReference?: boolean }
   | { type: "hide-reference" }
+  /** Draws the question and sample answer that `read-evaluation` showed into a PNG (a data URL), without the screen. */
+  | { type: "draw-reference" }
   /** The question and sample answer as HTML and Markdown, for the dataset; read while the reference is shown. */
   | { type: "read-question" }
   | { type: "viewport" }
@@ -135,6 +139,7 @@ export interface Replies {
   release: { released: boolean; message: string }
   "read-evaluation": Evaluation
   "hide-reference": null
+  "draw-reference": string
   "read-question": QuestionText | null
   viewport: Viewport
   "scroll-to": Viewport

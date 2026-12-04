@@ -44,7 +44,7 @@ vi.mock("../lib/portal", () => ({
     await start()
     return fake().url
   },
-  captureRegion: async () => new Uint8Array([137, 80, 78, 71]),
+  photographReference: async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), drawn: false }),
   download: async () => ({ bytes: new Uint8Array([255, 216]), mimeType: "image/jpeg" }),
 }))
 // Runs are kept in IndexedDB in the browser; Node has none.

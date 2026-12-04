@@ -2,7 +2,7 @@ import { defineCommand } from "just-bash/browser"
 import { REJECTIONS } from "@repo/annotate"
 
 import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
-import { ask, captureRegion, download, goTo, portalTab, PORTAL, whileNavigating, whileNavigatingEarly, within } from "./portal"
+import { ask, download, goTo, photographReference, portalTab, PORTAL, whileNavigating, whileNavigatingEarly, within } from "./portal"
 import { activity } from "./activity"
 import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
@@ -379,13 +379,18 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
 
   let reference = refreshReference ? null : (state.references.get(meta.key) ?? null)
   let referenceCached = reference !== null
+  let referenceDrawn = false
   // Start downloading student pages in parallel with any reference screenshot capture.
   const downloadsPromise = Promise.all(meta.imageUrls.map((url) => download(url)))
   if (!reference) {
     const withRef = await ask(tabId, { type: "read-evaluation", includeReference: true })
     if (withRef.id !== meta.id) throw new Error(`The tab switched to script ${withRef.id} during the scrape. Run the command again.`)
     try {
-      if (withRef.referenceRect) reference = await captureRegion(tabId, withRef.referenceRect)
+      const photo = await photographReference(tabId, withRef)
+      if (photo) {
+        reference = photo.bytes
+        referenceDrawn = photo.drawn
+      }
       const text = await readQuestion(tabId)
       if (text) state.questionTexts.set(meta.key, text)
     } finally {
@@ -429,6 +434,8 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
         scrapedAt: new Date().toISOString(),
         scrapeMs: Date.now() - scrapeStarted,
         referenceCached,
+        // Drawn by the page (the tab was hidden) rather than screenshotted.
+        ...(referenceDrawn ? { referenceDrawn } : {}),
         referenceBytes: reference.length,
         pageBytes: downloaded.map((image) => image.bytes.length),
       },

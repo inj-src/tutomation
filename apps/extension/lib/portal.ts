@@ -1,3 +1,4 @@
+import { dataUrlToBytes } from "./data-url"
 import type { Evaluation, Rect, Replies, Reply, Request } from "./messages"
 
 export const PORTAL = "https://teacher.udvash-unmesh.com"
@@ -166,6 +167,30 @@ export async function captureRegion(tabId: number, rect: Rect): Promise<Uint8Arr
     await ask(tabId, { type: "scroll-to", y: start.scrollY }).catch(() => {})
   }
   return new Uint8Array(await (await out.convertToBlob({ type: "image/png" })).arrayBuffer())
+}
+
+/** How long the page may take to draw the question itself. */
+const DRAW_MS = 90_000
+
+/**
+ * Photographs the question and sample answer that `read-evaluation` (with the reference) just showed.
+ * A tab on screen is screenshotted, as the solver has always seen it. A hidden tab (the screen off,
+ * the window minimised, another tab in front) is not drawn, so there is nothing to screenshot: the
+ * page draws the same region itself, and the tab is neither brought to front nor scrolled. A
+ * screenshot that fails or stalls (Chrome can count a tab as seen while nothing draws it) falls back
+ * to the page's drawing too. `drawn` says which one it was.
+ */
+export async function photographReference(tabId: number, shown: Evaluation): Promise<{ bytes: Uint8Array; drawn: boolean } | null> {
+  if (!shown.referenceRect) return null
+  if (shown.visibility !== "hidden") {
+    try {
+      return { bytes: await captureRegion(tabId, shown.referenceRect), drawn: false }
+    } catch (error) {
+      console.warn(`Screenshot of the question failed (${error instanceof Error ? error.message : error}); the page draws it instead.`)
+    }
+  }
+  const dataUrl = await within(DRAW_MS, "Drawing the question in the hidden tab", ask(tabId, { type: "draw-reference" }))
+  return { bytes: dataUrlToBytes(dataUrl), drawn: true }
 }
 
 /** How long one script image may take to download. */

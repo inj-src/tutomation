@@ -350,6 +350,7 @@ export class FakePortal {
       imageUrls: [`https://ums-public-saq.s3-ap-southeast-1.amazonaws.com/x/${live.script.id}-1.jpg`],
       referenceRect: { x: 0, y: 0, width: 40, height: 20 },
       redirectMsg: new URL(this.url).searchParams.get("redirectMsg"),
+      visibility: "visible",
     }
   }
 

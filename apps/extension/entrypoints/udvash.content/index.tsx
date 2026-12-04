@@ -5,6 +5,8 @@ import type { ContentScriptContext } from "wxt/utils/content-script-context"
 import type { ShadowRootContentScriptUi } from "wxt/utils/content-script-ui/shadow-root"
 
 import { ApprovalDialog } from "@/components/ApprovalDialog"
+import { fetchDataUrl, type FetchDataUrlMessage } from "@/lib/data-url"
+import { drawReference } from "@/lib/draw-reference"
 import {
   entryKey,
   sameScript,
@@ -64,6 +66,9 @@ async function handle(message: Request, ctx: ContentScriptContext): Promise<Repl
     case "hide-reference":
       hideReference()
       return null
+    case "draw-reference":
+      if (!shownReference) throw new Error("The question is not shown: read the evaluation with its reference first.")
+      return drawReference(shownReference.parts, shownReference.rect, pageFetch)
     case "read-question":
       return readQuestion()
     case "viewport":
@@ -223,7 +228,16 @@ async function release() {
 }
 
 /** What was changed to photograph the reference, so `hide-reference` can put it back. */
-let shownReference: { button: HTMLElement | null; clicked: boolean; answer: HTMLElement | null; display: string; hidden: { el: HTMLElement; visibility: string }[] } | null = null
+let shownReference: {
+  button: HTMLElement | null
+  clicked: boolean
+  answer: HTMLElement | null
+  display: string
+  hidden: { el: HTMLElement; visibility: string }[]
+  /** What `draw-reference` draws: the question header and the sample answer, and the region around them. */
+  parts: Element[]
+  rect: Rect
+} | null = null
 
 function hideReference() {
   if (!shownReference) return
@@ -350,7 +364,19 @@ async function readEvaluation(includeReference = true): Promise<Evaluation> {
     imageUrls,
     referenceRect: includeReference ? await showReference() : null,
     redirectMsg: new URLSearchParams(location.search).get("redirectMsg"),
+    visibility: document.visibilityState,
   }
+}
+
+/** A file for `draw-reference`: the portal's own with the teacher's session, another site's through the extension (the page's CORS rules would refuse it). */
+async function pageFetch(url: string) {
+  if (url.startsWith("data:")) return url
+  const target = new URL(url, location.href)
+  if (target.origin === location.origin) return fetchDataUrl(target.href, { credentials: "include" })
+  const reply = (await browser.runtime.sendMessage({ type: "fetch-data-url", url: target.href } satisfies FetchDataUrlMessage)) as { ok: true; value: string } | { ok: false; error: string } | undefined
+  if (!reply) throw new Error(`The extension did not fetch ${target.href}.`)
+  if (!reply.ok) throw new Error(reply.error)
+  return reply.value
 }
 
 /** The question and the sample answer (when shown) as HTML and Markdown; null when the page has no question. */
@@ -381,6 +407,32 @@ const viewport = (): Viewport => ({
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
+ * Waits until nothing in `targets` has changed for `ms`, or `cap` at most. For a hidden tab: it needs
+ * no frames, and its timers are single ones, never a chain, which Chrome slows to one a minute in a
+ * tab hidden for minutes.
+ */
+function quiet(targets: Node[], ms: number, cap: number) {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      observer.disconnect()
+      clearTimeout(timer)
+      clearTimeout(limit)
+      resolve()
+    }
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer)
+      timer = setTimeout(done, ms)
+    })
+    for (const target of targets) observer.observe(target, { subtree: true, childList: true, attributes: true, characterData: true })
+    let timer = setTimeout(done, ms)
+    const limit = setTimeout(done, cap)
+  })
+}
+
+/** `promise`, or nothing after `deadline`. */
+const before = (deadline: Promise<unknown>, promise: Promise<unknown>) => Promise.race([promise, deadline])
+
+/**
  * Shows the sample answer by clicking `#SampleAns` (so the portal's own handler
  * and MathJax typesetting run, instead of revealing empty hidden containers),
  * waits for images and layout to settle, hides overlapping chrome, and returns
@@ -392,20 +444,25 @@ async function showReference(): Promise<Rect | null> {
   const answer = document.querySelector<HTMLElement>("#toggleCE")
   if (!header) return null
   hideReference()
+  // Chrome draws no frames for a hidden tab and slows its chained timers: it gets waits that need neither.
+  const hidden = document.visibilityState === "hidden"
+  // Made first, from the message's own task, so it is not a chained timer.
+  const deadline = hidden ? sleep(8_000) : null
   let clicked = false
   const prevDisplay = answer?.style.display ?? ""
   if (answer && getComputedStyle(answer).display === "none") {
+    const shown = hidden ? quiet([header, answer], 300, 2_000) : null
     button?.click()
-    await frame()
+    await (shown ?? frame())
     if (getComputedStyle(answer).display !== "none") {
       clicked = true
     } else {
       answer.style.display = "block"
     }
   }
-  shownReference = { button, clicked, answer, display: prevDisplay, hidden: [] }
-
   const parts: Element[] = answer ? [header, answer] : [header]
+  shownReference = { button, clicked, answer, display: prevDisplay, hidden: [], parts, rect: { x: 0, y: 0, width: 0, height: 0 } }
+
   const imgsLoaded = () => parts.every((p) => [...p.querySelectorAll("img")].every((img) => img.complete))
   const measure = (): Rect => {
     const rects = parts.map((el) => el.getBoundingClientRect())
@@ -415,15 +472,26 @@ async function showReference(): Promise<Rect | null> {
     const bottom = Math.max(...rects.map((r) => r.bottom))
     return { x: left + scrollX, y: top + scrollY, width: right - left, height: bottom - top }
   }
-  // Settled = images loaded and the same height twice in a row (up to 3 s).
   let rect = measure()
-  for (let stable = 0, tries = 0; stable < 2 && tries < 30; tries++) {
-    await frame()
-    await sleep(100)
-    const next = measure()
-    stable = imgsLoaded() && Math.abs(next.height - rect.height) < 1 ? stable + 1 : 0
-    rect = next
+  if (deadline) {
+    // Hidden: settled = its images decoded, the fonts loaded and nothing changing (MathJax typesetting) for a moment.
+    const images = parts.flatMap((p) => [...p.querySelectorAll("img")])
+    // A lazy image out of view would never load in a tab nobody sees.
+    for (const img of images) img.loading = "eager"
+    await before(deadline, Promise.all([...images.map((img) => img.decode().catch(() => {})), document.fonts.ready]))
+    await before(deadline, quiet(parts, 300, 3_000))
+    rect = measure()
+  } else {
+    // Settled = images loaded and the same height twice in a row (up to 3 s).
+    for (let stable = 0, tries = 0; stable < 2 && tries < 30; tries++) {
+      await frame()
+      await sleep(100)
+      const next = measure()
+      stable = imgsLoaded() && Math.abs(next.height - rect.height) < 1 ? stable + 1 : 0
+      rect = next
+    }
   }
+  shownReference.rect = rect
 
   // Hide what could cover it: pinned elements (they move when the screenshot
   // grows the viewport) and anything else overlapping, except its own content.

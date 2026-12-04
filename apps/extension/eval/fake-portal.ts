@@ -63,6 +63,10 @@ export interface PortalSetup {
   loginOnSubmit?: boolean
   /** The portal sends every question list back to its index with this alert (seen live: "Error! Please complete your students review request."). */
   listRefusal?: string
+  /** A Start that opens a script loads the display page twice (seen live 2026-12-04): for this many ms the tab answers as a page that is not the script yet. */
+  slowOpen?: number
+  /** With `slowOpen`, the page answering is the one the tab was on before, and only a second load of the question shows the script. */
+  slowOpenOld?: boolean
   /** How long the tab takes, in ms, for `timedBrowser` (each 0 if not given). */
   timing?: TabTiming
 }
@@ -133,6 +137,9 @@ export class FakePortal {
   private document = 0
   private pageOpenedAt = Date.now()
   private answersFrom = 0
+  /** With `slowOpen`: until when the tab answers as `settlingUrl`, not yet the script. */
+  private settlingUntil = 0
+  private settlingUrl = ""
 
   constructor(readonly setup: PortalSetup) {
     this.queues = setup.categories.map((c) => c.entries.map((e) => [...e.scripts]))
@@ -172,6 +179,8 @@ export class FakePortal {
   /** The tab loads `url` (the driver's `navigate`/`grade` open an entry this way). */
   goTo(url: string) {
     this.requests.push(`goto ${url.replace(PORTAL, "")}`)
+    const before = this.url
+    this.settlingUntil = 0
     this.document++
     this.pageOpenedAt = Date.now()
     if (this.setup.loggedOut) return (this.url = `${PORTAL}/Account/Login`)
@@ -195,6 +204,10 @@ export class FakePortal {
       const [script] = queue.splice(next, 1)
       this.running = this.live(c, e, script!)
       this.opened.push(script!.id)
+      if (this.setup.slowOpen) {
+        this.settlingUntil = this.setup.slowOpenOld ? Infinity : Date.now() + this.setup.slowOpen
+        this.settlingUrl = this.setup.slowOpenOld ? before : url
+      }
     }
     return this.show(this.running, url)
   }
@@ -370,6 +383,7 @@ export class FakePortal {
     const message = request as Request
     switch (message.type) {
       case "page":
+        if (Date.now() < this.settlingUntil) return reply({ kind: "other", url: this.settlingUrl })
         return reply({ kind: onLogin ? "login" : /QuestionDisplay/.test(this.url) ? "evaluation" : "other", url: this.url })
       case "categories":
         if (onLogin) throw new Error("The portal shows the login page.")

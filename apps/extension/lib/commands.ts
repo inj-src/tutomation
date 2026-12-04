@@ -301,7 +301,26 @@ async function openNext(tabId: number, categoryIndex: number, category: Category
 
   const url = `${PORTAL}/Teacher/SaqEvaluation/ExamSaqQuestionDisplay?${new URLSearchParams(entry.params)}`
   await goTo(tabId, url)
-  const page = await ask(tabId, { type: "page" })
+  // One Start can load the display page twice (seen live): the first "complete" may not be the script yet.
+  const landed = async () => {
+    const deadline = Date.now() + SETTLE_MS
+    for (;;) {
+      const page = await ask(tabId, { type: "page" }).catch(() => null)
+      const loading = !page || (page.kind === "other" && /\/ExamSaqQuestionDisplay\b/i.test(page.url))
+      if (page && (!loading || Date.now() >= deadline)) return page
+      if (!page && Date.now() >= deadline) throw new Error("The Udvash tab did not answer after opening the question.")
+      await new Promise((r) => setTimeout(r, POLL_MS))
+    }
+  }
+  let page = await landed()
+  if (page.kind !== "evaluation" && page.kind !== "login") {
+    // A script of this very question running means the portal did open one for us: loading the page again shows it, never another.
+    const running = await ask(tabId, { type: "running" })
+    if (running && sameQuestion(running.key, entry.key)) {
+      await goTo(tabId, url, SETTLE_MS).catch(() => {})
+      page = await landed()
+    }
+  }
   if (page.kind === "login") return { result: fail("The portal shows the login page. Ask the teacher to log in.") }
   if (page.kind !== "evaluation") {
     // The running check cannot tell two questions of one exam apart: the portal refusing to open is how that shows.

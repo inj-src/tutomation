@@ -160,6 +160,18 @@ describe("the portal cycle, early scrape off and on", () => {
     expect(portal.posts).toEqual([])
   })
 
+  it.each([
+    ["the second load of the page", { slowOpen: 3_000 }],
+    ["the page the tab was on before", { slowOpen: 3_000, slowOpenOld: true }],
+  ] as const)("a script the Start opened is graded, not called another one running, while the tab still shows %s", async (_name, options) => {
+    const { portal, run } = await setup(false, { runningAt: undefined, tabOnRunning: undefined, yolo: false, ...options })
+    const graded = await run("grade 1 Q1")
+    expect(graded).toContain(scripts[0])
+    expect(graded).not.toMatch(/Another script is running/)
+    expect(portal.opened).toEqual([scripts[0]])
+    expect(portal.posts).toEqual([])
+  })
+
   it("a standalone submit the portal does not confirm is never sent again, and does not stop", async () => {
     for (const early of [false, true]) {
       const { portal, run } = await setup(early, { yolo: false, unconfirmed: [scripts[0]!], timing: { post: 300, dom: 100, assets: 800 } })

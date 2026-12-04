@@ -182,3 +182,20 @@ export function sameScript(running: Running, shown: { key: string; studentId: st
   if (!sameQuestion(running.key, shown.key)) return false
   return !running.studentId || !shown.studentId || running.studentId === shown.studentId
 }
+
+/**
+ * Why the portal did not show a category's question list, or null if it did. The portal sends the list
+ * request back to its index page when the teacher must do something first ("Please complete your students
+ * review request."), with the reason in an alert there: an empty list would hide it. `asked` is the list's
+ * path, `landed` where the request ended, `alerts` the text of that page's alerts.
+ */
+export function listRefusal(asked: string, landed: string, alerts: string[]) {
+  const path = (url: string) => new URL(url, "https://portal.invalid").pathname.replace(/\/+$/, "").toLowerCase()
+  if (path(asked) === path(landed)) return null
+  const said = alerts
+    .map((text) => text.replace(/\s+/g, " ").trim().replace(/^[×✕x]\s+/i, "").replace(/^error!?\s*/i, "").trim())
+    .find(Boolean)
+  return said
+    ? `The portal will not list this category's questions: "${said}" The teacher must deal with that in the portal first.`
+    : `The portal will not list this category's questions: it sent the request to ${new URL(landed, "https://portal.invalid").pathname} instead. Ask the teacher to check the portal.`
+}

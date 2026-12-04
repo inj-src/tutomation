@@ -149,6 +149,17 @@ describe("the portal cycle, early scrape off and on", () => {
     expect(portal.posts.map((post) => post.id)).toEqual([scripts[0], scripts[1]])
   })
 
+  it("passes on why the portal will not list a category's questions, instead of an empty list", async () => {
+    const said = /students review request/
+    const { portal, run } = await setup(false, { runningAt: undefined, tabOnRunning: undefined, listRefusal: "Error! Please complete your students review request." })
+    await run("navigate")
+    const listed = await run("navigate 1")
+    expect(listed).toMatch(said)
+    expect(listed).not.toMatch(/No questions pending/)
+    expect(await run("batch 2 1 Q1")).toMatch(said)
+    expect(portal.posts).toEqual([])
+  })
+
   it("a standalone submit the portal does not confirm is never sent again, and does not stop", async () => {
     for (const early of [false, true]) {
       const { portal, run } = await setup(early, { yolo: false, unconfirmed: [scripts[0]!], timing: { post: 300, dom: 100, assets: 800 } })

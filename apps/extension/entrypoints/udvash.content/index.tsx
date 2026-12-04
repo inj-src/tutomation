@@ -9,6 +9,7 @@ import { fetchDataUrl, type FetchDataUrlMessage } from "@/lib/data-url"
 import { drawReference } from "@/lib/draw-reference"
 import {
   entryKey,
+  listRefusal,
   sameScript,
   type Approval,
   type Category,
@@ -140,10 +141,15 @@ function pageKind(): PageKind {
 
 /** Fetches a portal page and parses it, without moving the teacher's tab. */
 async function fetchPage(path: string) {
+  return (await fetchPageAt(path)).doc
+}
+
+/** `fetchPage`, with where the request ended up after the portal's redirects. */
+async function fetchPageAt(path: string) {
   const response = await fetch(path, { credentials: "include" })
   if (isLoginPath(new URL(response.url).pathname)) throw new Error("Logged out: the teacher must log in to the portal.")
   if (!response.ok) throw new Error(`The portal answered ${response.status} for ${path}.`)
-  return new DOMParser().parseFromString(await response.text(), "text/html")
+  return { doc: new DOMParser().parseFromString(await response.text(), "text/html"), url: response.url }
 }
 
 const flowOf = (path: string): Flow => (/OnlineWritten/i.test(path) ? "online-written" : "saq")
@@ -162,7 +168,10 @@ async function categories(): Promise<Category[]> {
 
 async function entries(href: string): Promise<Entry[]> {
   if (!href.startsWith("/Teacher/")) throw new Error(`Not a portal page: ${href}`)
-  const doc = await fetchPage(href)
+  const { doc, url } = await fetchPageAt(href)
+  // Sent back to the index (seen live: a student's review request waiting): say why, not "no questions".
+  const refused = listRefusal(href, url, [...doc.querySelectorAll(".alert, .validation-summary-errors")].map(text))
+  if (refused) throw new Error(refused)
   return [...doc.querySelectorAll("table tbody tr")].flatMap((row) => {
     const button = row.querySelector(".btnStartEvaluation")
     if (!button) return []

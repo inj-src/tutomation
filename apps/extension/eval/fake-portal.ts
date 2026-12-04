@@ -11,7 +11,7 @@
  * old reading of it, which had only exam, subject and set).
  */
 import type { Category, Decision, Entry, Evaluation, Flow, Replies, Request } from "../lib/messages"
-import { entryKey } from "../lib/messages"
+import { entryKey, listRefusal } from "../lib/messages"
 
 export interface FakeScript {
   id: string
@@ -61,6 +61,8 @@ export interface PortalSetup {
   partialRunning?: boolean
   /** A submit lands on the login page (the session ended); nothing is saved. */
   loginOnSubmit?: boolean
+  /** The portal sends every question list back to its index with this alert (seen live: "Error! Please complete your students review request."). */
+  listRefusal?: string
   /** How long the tab takes, in ms, for `timedBrowser` (each 0 if not given). */
   timing?: TabTiming
 }
@@ -385,6 +387,7 @@ export class FakePortal {
             .map(({ i: _i, ...c }) => c),
         )
       case "entries": {
+        if (this.setup.listRefusal) throw new Error(listRefusal(message.href, `${PORTAL}/Teacher/ScriptEvaluation`, [`× ${this.setup.listRefusal}`])!)
         const c = Number(new URL(message.href, PORTAL).searchParams.get("examId")) - 132000
         return reply(
           this.setup.categories[c]!.entries

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client"
 import { activity } from "@/lib/activity"
 import { reopenApproval, watchPending } from "@/lib/approval"
 import { loadCredentials, signOut } from "@/lib/chatgpt-auth"
+import "@/lib/test-hooks"
 import { DEFAULT_SOLVER, SOLVER_EFFORTS, SOLVER_MODELS, setSolverModel, setYoloMode, watchSolverModel, watchYoloMode } from "@/lib/settings"
 
 import { FxTerminal } from "./FxTerminal"

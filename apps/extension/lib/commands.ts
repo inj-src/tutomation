@@ -453,8 +453,8 @@ async function scrapeOpenTab(tabId: number, fs: Fs, refreshReference = false, ex
         scrapedAt: new Date().toISOString(),
         scrapeMs: Date.now() - scrapeStarted,
         referenceCached,
-        // Drawn by the page (the tab was hidden) rather than screenshotted.
-        ...(referenceDrawn ? { referenceDrawn } : {}),
+        // Drawn by the page (the usual way) or, when that failed, screenshotted.
+        referenceDrawn,
         referenceBytes: reference.length,
         pageBytes: downloaded.map((image) => image.bytes.length),
       },

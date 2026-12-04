@@ -388,18 +388,26 @@ function measureParts(parts: Element[]): Rect {
 }
 
 /**
- * Draws the question and sample answer that `read-evaluation` showed. In a tab nobody has seen, the
- * portal's formulas inside the answer still wait to be typeset (see unseen-math.ts): the extension has
- * them typeset first, then the region is measured again, since they change its height.
+ * Has the extension typeset the portal's formulas in `parts` that still wait to be seen (see
+ * unseen-math.ts), and waits for the page to settle. The portal would only typeset them once they
+ * are on screen, after the region was measured: the photo then missed its bottom, or, in a hidden
+ * tab, had blank gaps where the formulas go.
  */
+async function typesetUnseen(parts: Element[]) {
+  if (!hasUnseenMath(parts)) return
+  const settled = quiet(parts, 300, 3_000)
+  const reply = (await browser.runtime.sendMessage({ type: "typeset-unseen-math" } satisfies TypesetUnseenMathMessage)) as { ok: true; value: number } | { ok: false; error: string } | undefined
+  if (!reply?.ok) throw new Error(`The page's formulas could not be typeset for the photo: ${reply ? reply.error : "the extension did not answer"}.`)
+  await settled
+}
+
+/** Draws the question and sample answer that `read-evaluation` showed. */
 async function drawShownReference() {
   if (!shownReference) throw new Error("The question is not shown: read the evaluation with its reference first.")
   const { parts } = shownReference
+  // `showReference` typeset them already; a formula the page added since is typeset here, and the region measured again.
   if (hasUnseenMath(parts)) {
-    const settled = quiet(parts, 300, 3_000)
-    const reply = (await browser.runtime.sendMessage({ type: "typeset-unseen-math" } satisfies TypesetUnseenMathMessage)) as { ok: true; value: number } | { ok: false; error: string } | undefined
-    if (!reply?.ok) throw new Error(`The page's formulas could not be typeset for the drawing: ${reply ? reply.error : "the extension did not answer"}.`)
-    await settled
+    await typesetUnseen(parts)
     shownReference.rect = measureParts(parts)
   }
   return drawReference(parts, shownReference.rect, pageFetch)
@@ -501,6 +509,9 @@ async function showReference(): Promise<Rect | null> {
   shownReference = { button, clicked, answer, display: prevDisplay, hidden: [], parts, rect: { x: 0, y: 0, width: 0, height: 0 } }
 
   const imgsLoaded = () => parts.every((p) => [...p.querySelectorAll("img")].every((img) => img.complete))
+  // Before anything is measured: the answer's formulas the portal keeps until they are seen change its height.
+  // A failure here is not the photo's: it is still taken, and the drawing tries the formulas again.
+  await typesetUnseen(parts).catch(() => {})
   const measure = () => measureParts(parts)
   let rect = measure()
   if (deadline) {

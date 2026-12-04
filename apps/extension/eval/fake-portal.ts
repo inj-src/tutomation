@@ -195,7 +195,7 @@ export class FakePortal {
     }
     if (!this.running) {
       const queue = this.queues[c]?.[e]
-      if (!queue?.length) return (this.url = `${PORTAL}/Teacher/ScriptEvaluation/NewScriptEvaluationDetails?examId=${params.examId}`)
+      if (!queue?.length) return (this.url = this.questionDone(e))
       let next = 0
       if (!this.setup.handsBackSkipped) {
         const fresh = queue.findIndex((s) => !this.exited.has(s.id))
@@ -210,6 +210,11 @@ export class FakePortal {
       }
     }
     return this.show(this.running, url)
+  }
+
+  /** Where the portal sends the tab once a question has no script left (seen live 2026-12-04). */
+  private questionDone(e: number) {
+    return `${PORTAL}/Teacher/ScriptEvaluation?${new URLSearchParams({ msg: `All Question evaluation completed for Unique Set: 1, Unique Serial: ${e + 1}` })}`
   }
 
   private evaluationUrl(c: number, e: number, message?: string) {
@@ -244,7 +249,7 @@ export class FakePortal {
     this.submitted.push({ id: scriptId, marks, pages })
     this.running = null
     const queue = this.queues[c]![e]!
-    if (!queue.length) return (this.url = `${PORTAL}/Teacher/ScriptEvaluation/NewScriptEvaluationDetails?examId=${132000 + c}&redirectMsg=SuccessFully%20Update`)
+    if (!queue.length) return (this.url = this.questionDone(e))
     const fresh = this.setup.handsBackSkipped ? 0 : Math.max(0, queue.findIndex((s) => !this.exited.has(s.id)))
     const [next] = queue.splice(fresh, 1)
     this.running = this.live(c, e, next!)

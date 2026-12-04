@@ -102,7 +102,7 @@ export function whileNavigatingEarly(tabId: number, from: { id: string; key: str
     const listener = (id: number, change: { status?: string }, tab: { url?: string }) => {
       if (id !== tabId) return
       if (change.status === "loading") loading = true
-      else if (change.status === "complete" && loading) done(undefined, tab.url ? (new URL(tab.url).searchParams.get("redirectMsg") ?? "") : "")
+      else if (change.status === "complete" && loading) done(undefined, portalSaid(tab.url))
     }
     const poll = async () => {
       while (!finished) {
@@ -120,6 +120,20 @@ export function whileNavigatingEarly(tabId: number, from: { id: string; key: str
     )
   })
 }
+
+/**
+ * What the portal said on the page it landed on: `redirectMsg` after a submit ("SuccessFully Update"), or `msg`
+ * on the script list once a question is done (seen live 2026-12-04: "All Question evaluation completed for
+ * Unique Set: 2, Unique Serial: 11", where the last script's submit lands).
+ */
+export function portalSaid(url: string | undefined) {
+  if (!url) return ""
+  const params = new URL(url).searchParams
+  return params.get("redirectMsg") ?? params.get("msg") ?? ""
+}
+
+/** The portal saying the question has no script left: every one of it is graded. */
+export const QUESTION_DONE = /evaluation completed/i
 
 /** How long one screenshot may take. */
 const CAPTURE_MS = 20_000

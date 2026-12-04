@@ -2,7 +2,7 @@ import { defineCommand } from "just-bash/browser"
 import { REJECTIONS } from "@repo/annotate"
 
 import { describeKey, sameQuestion, sameScript, type Category, type Decision, type Entry, type Evaluation, type Running } from "./messages"
-import { ask, download, goTo, photographReference, portalTab, PORTAL, whileNavigating, whileNavigatingEarly, within } from "./portal"
+import { ask, download, goTo, photographReference, portalSaid, portalTab, PORTAL, QUESTION_DONE, whileNavigating, whileNavigatingEarly, within } from "./portal"
 import { activity } from "./activity"
 import { forgetDriverMessages, tellDriver } from "./driver-inbox"
 import { activeJobs, cancelJobs, outlast } from "./jobs"
@@ -326,6 +326,7 @@ async function openNext(tabId: number, categoryIndex: number, category: Category
     // The running check cannot tell two questions of one exam apart: the portal refusing to open is how that shows.
     const running = await ask(tabId, { type: "running" })
     if (running) return blocked(running, null)
+    if (QUESTION_DONE.test(portalSaid(page.url))) return { result: ok([`Question ${entry.label} has nothing more pending: the portal says every script of it is graded.`, "Next: another question, or stop."]) }
     return { result: fail(`The portal did not open a script; the tab is at ${page.url}`) }
   }
   const evaluation = await ask(tabId, { type: "read-evaluation", includeReference: false })
@@ -955,13 +956,14 @@ async function submitToPortal(open: OpenScript & { dir: string }, payload: Paylo
     } else {
       // Once the page accepted the marks the form is on its way: from then on it counts as sent.
       const url = await whileNavigating(tab.id, () => ask(tab.id, { type: "submit", scriptId: evaluation.id, marks, pages }).then(() => void state.sent.add(evaluation.id)))
-      said = url ? (new URL(url).searchParams.get("redirectMsg") ?? "") : ""
+      said = portalSaid(url)
     }
   } catch (error) {
     return { submitted: false, result: await carryOn(open, `submitting script ${evaluation.id} failed: ${error instanceof Error ? error.message : String(error)}`) }
   }
   // Seen: "No running script found. Displaying new script.", the portal having put a different script in the tab.
-  if (!/success/i.test(said)) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
+  // The question's last script lands on the list saying the question is done: that is its confirmation.
+  if (!/success/i.test(said) && !QUESTION_DONE.test(said)) return { submitted: false, result: await carryOn(open, `the portal did not confirm that script ${evaluation.id} was saved${said ? ` (it said: "${said}")` : ""}`) }
 
   state.submitted++
   const lines = [`SUBMITTED script ${evaluation.id}: ${marks}/${max}${auto ? " (yolo mode, no review)" : ""}. The portal confirmed it. Submitted this session: ${state.submitted}.`]

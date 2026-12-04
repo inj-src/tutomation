@@ -172,6 +172,15 @@ describe("the portal cycle, early scrape off and on", () => {
     expect(portal.posts).toEqual([])
   })
 
+  it.each([false, true])("the last script of a question is confirmed by the portal saying the question is done (early %s)", async (early) => {
+    const { portal, run } = await setup(early, { timing: { post: 300, dom: 100, assets: 800 } })
+    const report = await run("batch 5")
+    expect(report).toMatch(/3 of 5 submitted/)
+    expect(report).not.toMatch(/NOT CONFIRMED|did not open a script/)
+    expect(report).toMatch(/nothing more pending/)
+    expect(portal.posts.map((post) => post.id)).toEqual(scripts)
+  })
+
   it("a standalone submit the portal does not confirm is never sent again, and does not stop", async () => {
     for (const early of [false, true]) {
       const { portal, run } = await setup(early, { yolo: false, unconfirmed: [scripts[0]!], timing: { post: 300, dom: 100, assets: 800 } })

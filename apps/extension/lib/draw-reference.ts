@@ -93,6 +93,14 @@ async function fontCss(families: Set<string>, fetchDataUrl: FetchDataUrl) {
   return inlined.join("\n")
 }
 
+/**
+ * Whether `node` is drawn. MathJax puts a copy of each formula as MathML (`mjx-assistive-mml`) next to
+ * what it shows, for screen readers, hidden on the page by a clip. The drawing does not keep that clip,
+ * so the copy showed: every symbol twice ("RR", "mWmW"), and blue "◂…▸" arrows where Chrome draws the
+ * copy's collapsible parts (MathML `maction`) by their first child, MathJax's collapsed marker.
+ */
+export const isDrawn = (node: Pick<Node, "nodeName">) => node.nodeName.toUpperCase() !== "MJX-ASSISTIVE-MML"
+
 /** The colour behind `el`: the first ancestor's background that is not see-through, else white. */
 function backgroundBehind(el: Element) {
   for (let node: Element | null = el; node; node = node.parentElement) {
@@ -124,6 +132,7 @@ export async function drawReference(parts: Element[], rect: Rect, fetchDataUrl: 
       // Images on other sites would need CORS from the page: they come through the extension instead.
       fetchFn: (url) => fetchDataUrl(url).catch(() => false as const),
       timeout: 20_000,
+      filter: isDrawn,
     })
     ctx.drawImage(drawn, box.left + scrollX - rect.x, box.top + scrollY - rect.y)
   }

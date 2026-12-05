@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest"
 
 import { bytesToDataUrl, dataUrlToBytes } from "./data-url"
-import { cssUrls, inlineCssUrls, splitFamilies } from "./draw-reference"
+import { cssUrls, inlineCssUrls, isDrawn, splitFamilies } from "./draw-reference"
+
+describe("isDrawn", () => {
+  it("leaves out MathJax's copy of a formula for screen readers, and nothing else", () => {
+    expect(isDrawn({ nodeName: "MJX-ASSISTIVE-MML" })).toBe(false)
+    expect(["MJX-CONTAINER", "MJX-MATH", "math", "SPAN", "#text"].map((nodeName) => isDrawn({ nodeName }))).toEqual([true, true, true, true, true])
+  })
+})
 
 describe("splitFamilies", () => {
   it("lower-cases and unquotes each family", () => {

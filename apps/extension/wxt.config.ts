@@ -49,6 +49,8 @@ export default defineConfig({
     // fx runs as WebAssembly in the side panel.
     content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
     action: { default_title: "Open Tutomation" },
+    // The toolbar click opens the side panel (background.ts), so the same click by keyboard does too.
+    commands: { _execute_action: { suggested_key: { default: "Alt+Shift+G" }, description: "Open the Tutomation side panel" } },
     side_panel: { default_path: "sidepanel/index.html" },
   }),
 })

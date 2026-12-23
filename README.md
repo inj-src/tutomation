@@ -1,124 +1,105 @@
 # Tutomation
 
-A Chrome extension that grades handwritten exam scripts on the Udvash teacher
-portal. The teacher opens the portal, opens the Tutomation side panel and says
-what to grade ("grade U2-Q3, keep going until it runs out"). The assistant then
-opens each script, reads the question, the sample answer and the student's
-pages, marks and annotates them the way a teacher would, and submits them
-through the portal's own Submit & Next. One script at a time, in the teacher's
-own logged-in browser.
+An AI assistant that grades handwritten exam scripts on the Udvash teacher
+portal. It reads the question, the sample answer and the student's pages,
+marks and annotates them the way a teacher would, and submits them through the
+portal's own Submit & Next, in the teacher's own browser.
 
-## What the teacher sees
+## See it work
 
-1. **Ask.** In the side panel, type a request in plain words: a question, a
-   number of scripts, or "keep going".
-2. **Grading.** For each script the assistant reads the question and sample
-   answer once per question, then the student's pages, and writes on them:
-   ticks on the points that earned marks, a short comment for each lost point
-   naming what the sample answer has and the student missed, corrections of
-   wrong words, and the score.
-3. **Review.** A review window opens on the portal page: the question and
-   sample answer beside the marked script, with the marks and the grader's
-   confidence. The teacher chooses **Approve**, **Re-solve** (with a note
-   saying what was wrong) or **Skip**.
-4. **Submit and next.** Approved marks and the marked pages go into the
-   portal's own form, exactly as if the teacher had drawn them in the portal's
-   editor. The portal opens the next script of the question, and the loop goes
-   on.
+https://github.com/user-attachments/assets/9945e88d-670b-4787-93a6-aef19f80269d
 
-With **yolo mode** on (a switch in the side panel, the teacher's choice), a
-confident, clean grade is submitted without the review window. Anything
-uncertain still waits for the teacher.
+A real batch on the live portal (1:23): the assistant opens a question, grades
+each script, shows the review window and submits.
 
-## How a script flows
+## In numbers
+
+From 4 November to 6 December 2026, on the live portal:
+
+| | |
+|---|---|
+| Scripts graded and submitted | **6,446** across 27 questions |
+| Time per script | **12 seconds** (median, open to submitted) |
+| Best hour | **342 scripts** |
+| Submitted with no human review | **99%** (6,367 of 6,446) |
+
+The other 79 went through the teacher's review window. In a side-by-side check on 50 scripts,
+the default grader gave the same marks as a much larger model on 47.
+
+### What it costs
+
+| | Paying OpenAI per use | ChatGPT Plus subscription |
+|---|---|---|
+| Cost to grade 1,000 scripts | $5.40 | **about $0.43** |
+| Scripts graded for $20 | about 3,700 | **about 46,000** |
+
+Most of these runs used a ChatGPT Plus subscription ($20 a month), which
+includes about $250 worth of usage at OpenAI's per-use prices. That makes each
+script about 12 times cheaper.
+
+Built into Udvash's own system, with an official agreement with an AI provider
+and scripts read straight from Udvash's storage, these numbers can go lower
+still.
+
+## How it works
 
 ```mermaid
 flowchart LR
-  T["Teacher<br/>asks in the side panel"] --> D["Driver<br/>picks the question, runs the loop"]
-  D --> O["Portal tab<br/>opens the next script"]
-  O --> S["Scrape<br/>question, sample answer, pages"]
-  S --> G["Grader<br/>reads, marks, annotates"]
-  G --> R{"Review<br/>or yolo"}
-  R -- Approve --> P["Portal form<br/>marks + marked pages"]
-  R -- Re-solve --> G
-  R -- Skip --> O
-  P -- "Submit & Next" --> O
+  T["Teacher<br/>asks in the side panel"] --> D["Assistant<br/>runs the loop"]
+  D --> O["Portal<br/>opens the next script"]
+  O --> G["Grader<br/>reads, marks, annotates"]
+  G --> R{"Yolo on and<br/>confident?"}
+  R -- yes --> P["Portal<br/>Submit & Next"]
+  R -- no --> V["Teacher review<br/>Approve, Re-solve or Skip"]
+  V --> P
+  P --> O
 ```
 
-## What it will never do
+1. **Ask.** In the side panel, the teacher types what to grade: a question, a
+   number of scripts, or "keep going".
+2. **Grade.** For each script the grader writes on the pages: ticks on the
+   points that earned marks, a short comment for each lost point, corrections,
+   and the score.
+3. **Submit.** A confident, clean grade is submitted at once (the teacher's
+   "yolo" switch). Anything else opens a review window beside the sample answer.
+   The marked pages go into the portal's own form, as if drawn in its editor.
 
-- **Get around the portal's one-script lock.** Udvash lets an account hold one
-  open script at a time. Tutomation works inside that rule: speed comes from a
-  fast grade, not from opening scripts in parallel.
-- **Send a script twice.** A script counts as sent once the portal page takes
-  it. If the portal does not confirm a submit, the script is listed for the
-  teacher and never sent again.
-- **Handle passwords.** The teacher logs in to the portal. The extension only
-  works in a tab where they are already logged in.
-- **Stop for small things.** A script that is already graded or taken by
-  someone else, a tab that is slow to answer, or a dropped network call is
-  passed over and the batch goes on. It stops only for the login page, a
-  script of another question holding the account, or the same error twice
-  in a row.
+**Safeguards.** It never gets around the portal's one-script-at-a-time lock,
+never sends a script twice, and never handles passwords: the teacher logs in.
+A script that is already graded or taken, or a slow tab, is passed over and the
+batch goes on.
 
-## In use
+## Technical details
 
-From 4 November to 6 December 2026 it graded and submitted **6,446 scripts**
-across 27 questions on the live portal, at a median of about **12 seconds per
-script** and up to **342 scripts an hour**. In a side-by-side check on 50
-graded scripts, the default grader gave the same marks as a much larger model
-on 47.
-
-## How it works (technical)
-
-Everything runs inside one [WXT](https://wxt.dev) browser extension in the
-teacher's Chrome. There is no server, no browser automation tool and no local
-vision model.
+Everything runs inside one [WXT](https://wxt.dev) Chrome extension. There is
+no server and no browser automation tool.
 
 | Part | What it is |
 |---|---|
-| **Side panel** | A real [fx](https://www.npmjs.com/package/libfx) terminal compiled to WebAssembly. The *driver*, a small fast model (`gpt-6.1-terra`, low effort), reads the teacher's request and runs the portal through a handful of shell commands. |
-| **Commands** | `navigate`, `grade`, `submit`, `batch <n>`, `release`, `skip`, `status`, `log`. `batch` runs the open → grade → submit → next loop by itself, so the driver is only needed when a batch ends. |
-| **Content script** | Runs on the portal page: reads the script (ids, marks, time, page images), shows and photographs the question and sample answer, opens the review window, and fills and submits the portal's own form. |
-| **Grader** | A fresh headless fx agent per script (`gpt-6.1-terra`, medium effort by default; selectable in the panel). Its first prompt holds the question/sample-answer image and every page. Its tools are `rotate`, `zoom`, `annotate`, `preview` and `finish`, and `finish` refuses marks that are out of range or don't add up. |
-| **Annotation** (`packages/annotate`) | Pages carry a 0–100 grid the grader places marks on. Each mark is then snapped to the student's actual ink, and the ticks, comments (with typeset maths) and score are drawn onto the page. The grid never reaches the submitted image. |
-| **Models** | The grader and driver call OpenAI's Codex backend directly from the extension with the teacher's ChatGPT sign-in (one click, kept in the extension's storage). |
-| **Question photo** | Drawn by the page itself, so grading keeps working with the screen off, the window minimised or another tab in front. A screenshot is the fallback. |
+| **Side panel** | An [fx](https://www.npmjs.com/package/libfx) terminal in WebAssembly. A small fast model (`gpt-6.1-terra`, low effort) reads the teacher's request and runs the portal through shell commands: `navigate`, `grade`, `submit`, `batch <n>`, `release`, `skip`, `status`. |
+| **Content script** | On the portal page: reads the script, photographs the question and sample answer, shows the review window, and fills and submits the portal's form. |
+| **Grader** | A fresh headless fx agent per script (`gpt-6.1-terra`, medium by default). Tools: `rotate`, `zoom`, `annotate`, `preview`, `finish`; `finish` refuses marks that are out of range or don't add up. |
+| **Annotation** (`packages/annotate`) | The grader places marks on a 0–100 grid; each mark is snapped to the student's ink, then drawn. The grid never reaches the submitted image. |
+| **Models** | Called directly from the extension with the teacher's ChatGPT sign-in. |
 
-Graded scripts and decisions are kept in the extension. The development build
-also writes each run to `runs/` and to a local Postgres dataset for tuning the
-grader. That data holds real student scripts, so it stays on the machine and
-is never committed. Production builds keep no copy outside the extension.
-
-### Repository
+**Cost detail.** A script uses about 8,200 input tokens (4,500 of them cached)
+and 290 output, at `gpt-6.1-terra` prices of $1 per million input, $0.05 per
+million cached and $5 per million output: $4.66 per 1,000 scripts for grading
+and $0.74 for the assistant.
 
 ```text
-apps/extension/      the WXT extension: side panel, content script, commands, grader
+apps/extension/      the extension: side panel, content script, commands, grader
 packages/annotate/   grid, ink snapping, rotation and drawing of the marks
-packages/dataset/    the local Postgres grading dataset (schema, import)
-docs/                design, portal reference, dataset
+packages/dataset/    local Postgres grading dataset (stays on the machine)
+docs/                design.md, site.md (the portal), dataset.md
 ```
-
-- [`docs/design.md`](docs/design.md): how it is built and why.
-- [`docs/site.md`](docs/site.md): what we know about the Udvash portal pages.
-- [`docs/dataset.md`](docs/dataset.md): the grading dataset.
-
-### Develop
 
 ```bash
 pnpm install
-pnpm --filter extension dev     # dev build with the runs server; loads in Chrome
-pnpm --filter extension build   # production build: load apps/extension/.output/chrome-mv3 unpacked
-pnpm test                       # all tests (the portal is faked; nothing goes live)
-pnpm typecheck && pnpm lint
+pnpm --filter extension dev     # dev build; load it in Chrome
+pnpm --filter extension build   # production: load apps/extension/.output/chrome-mv3 unpacked
+pnpm test                       # all tests (the portal is faked)
 ```
 
-Open the side panel with the toolbar icon or **Alt+Shift+G**, sign in with
-ChatGPT once, log in to the portal in a tab, and ask.
-
-## Limits
-
-- Short-answer (SAQ) categories only.
-- Chrome only.
-- It reads the portal's pages as they are today: a change to the portal's
-  forms needs a matching change here.
+Open the side panel with **Alt+Shift+G**, sign in with ChatGPT once, log in to
+the portal, and ask. Limits: short-answer (SAQ) questions only, Chrome only.

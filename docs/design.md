@@ -152,8 +152,9 @@ is seconds; see `site.md`). The "submits stop saving after 5 minutes" belief
 was an assumption, so there is no cutoff. Instead:
 
 - solutions are cached by script `Id`, so a reopened script is not re-solved;
-- after posting, `submit` checks the portal's `redirectMsg=SuccessFully Update`
-  and otherwise tells the driver to stop and never resubmit.
+- after posting, `submit` checks the portal's confirmation (`redirectMsg=SuccessFully Update`,
+  or `msg=All Question evaluation completed…` for a question's last script); without it
+  the script is listed as NOT CONFIRMED, never sent again, and the batch carries on.
 
 ## Solver
 

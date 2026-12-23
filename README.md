@@ -14,9 +14,7 @@ each script, shows the review window and submits.
 
 ## In numbers
 
-From 4 November to 6 December 2026, on the live portal:
-
-| | |
+| On the live portal | 4 November to 6 December 2026 |
 |---|---|
 | Scripts graded and submitted | **6,446** across 27 questions |
 | Time per script | **12 seconds** (median, open to submitted) |
